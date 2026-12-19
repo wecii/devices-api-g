@@ -127,6 +127,11 @@ func (r *Repository) Update(ctx context.Context, id string, change func(device.D
 				return err
 			}
 			brandID = &id
+		} else if candidate.State == device.InUse && current.State != device.InUse {
+			// Serialize entering in-use with renaming the current brand.
+			if err := tx.QueryRow(ctx, "SELECT b.id"+devicesWithBrand+" WHERE d.id = $1 FOR KEY SHARE OF b", id).Scan(new(int64)); err != nil {
+				return dbError(err)
+			}
 		}
 		updated, err = scan(tx.QueryRow(ctx, "UPDATE devices SET name = $2, brand_id = COALESCE($3, brand_id), state = $4 WHERE id = $1 RETURNING "+mutationColumns,
 			id, candidate.Name, brandID, candidate.State))

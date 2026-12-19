@@ -61,12 +61,12 @@ paths:
     put:
       operationId: replaceBrand
       summary: Rename a brand
-      description: Devices referencing the brand display the new name.
+      description: Devices referencing the brand display the new name. Active in-use devices prevent renaming.
       requestBody: {$ref: '#/components/requestBodies/BrandName'}
       responses:
         '200': {$ref: '#/components/responses/Brand'}
         '404': {$ref: '#/components/responses/BrandNotFound'}
-        '409': {$ref: '#/components/responses/BrandNameConflict'}
+        '409': {$ref: '#/components/responses/BrandUpdateConflict'}
         '400': {$ref: '#/components/responses/Invalid'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
@@ -75,12 +75,12 @@ paths:
     patch:
       operationId: updateBrand
       summary: Rename a brand
-      description: Devices referencing the brand display the new name.
+      description: Devices referencing the brand display the new name. Active in-use devices prevent renaming.
       requestBody: {$ref: '#/components/requestBodies/BrandName'}
       responses:
         '200': {$ref: '#/components/responses/Brand'}
         '404': {$ref: '#/components/responses/BrandNotFound'}
-        '409': {$ref: '#/components/responses/BrandNameConflict'}
+        '409': {$ref: '#/components/responses/BrandUpdateConflict'}
         '400': {$ref: '#/components/responses/Invalid'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
@@ -217,15 +217,17 @@ paths:
   /devices/events:
     get:
       operationId: subscribeToStateChanges
-      summary: Subscribe to committed state changes
+      summary: Subscribe to device state changes and brand catalog updates
       description: |
         The stream starts with a comment and sends heartbeat comments every 20 seconds.
         Each device.state.changed frame contains a JSON object with deviceId (UUID),
         previousState and newState. Both states are available, in-use or inactive.
-        Delivery is best-effort. Reconnect and read current state after a disconnect.
+        A brands.changed frame with an empty JSON object follows successful brand creation,
+        rename or deletion through the brand endpoints. Clients can refresh the brand catalog.
+        Delivery is best-effort. After reconnecting, fetch the current devices and brands.
       responses:
         '200':
-          description: Long-lived stream of events for all devices.
+          description: Long-lived stream of device and brand events.
           headers:
             Cache-Control:
               schema: {type: string, const: no-cache}
@@ -235,6 +237,9 @@ paths:
               example: |+
                 event: device.state.changed
                 data: {"deviceId":"550e8400-e29b-41d4-a716-446655440000","previousState":"available","newState":"in-use"}
+
+                event: brands.changed
+                data: {}
 
         '503':
           description: The subscriber limit was reached or the hub is shutting down.
@@ -286,6 +291,11 @@ components:
           schema: {$ref: '#/components/schemas/Error'}
     BrandNameConflict:
       description: A brand with the same name already exists
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    BrandUpdateConflict:
+      description: A brand with the same name already exists, or an active in-use device references this brand.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}

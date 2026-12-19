@@ -20,7 +20,7 @@ See [OpenAPI 3.1](../api/openapi.yaml) for request and response schemas.
 | PUT | `/devices/{id}` | Replace all mutable fields, 200 |
 | PATCH | `/devices/{id}` | Change supplied mutable fields, 200 |
 | DELETE | `/devices/{id}` | Soft delete, 204 |
-| GET | `/devices/events` | SSE stream, 200 |
+| GET | `/devices/events` | Stream device state changes and brand catalog updates, 200 |
 | GET | `/health/live` | Process liveness, 200 |
 | GET | `/health/ready` | Database readiness, 200 or 503 |
 
@@ -40,16 +40,18 @@ States are `available`, `in-use` and `inactive`. Every state transition is allow
 | PUT, PATCH | `/brands/{id}` | Rename a brand with `{"name":"New name"}` |
 | DELETE | `/brands/{id}` | Delete a brand if no device references it |
 
-A brand rename updates the name displayed by all linked devices. Device writes still accept a brand name and create the brand if it does not exist. Duplicate brand names and attempts to delete brands referenced by active or soft-deleted devices return `409 Conflict`.
+A brand rename updates the name displayed by all linked devices. PUT and PATCH on a brand return `409 Conflict` with code `brand_in_use` while any active device linked to that brand is in use. Device writes still accept a brand name and create the brand if it does not exist. Duplicate brand names and attempts to delete brands referenced by active or soft-deleted devices return `409 Conflict`.
 
 ## Browser demo
 
 Open [Device Console](http://localhost:8080/demo/) after starting Compose. The console is served by the API and uses the same PostgreSQL data as the REST endpoints.
 
-1. Select **New device** and create an available device. Use **Inventory** to filter by exact brand, state, or both. Change **Per page** and use **Previous** or **Next** to navigate results. Open a row or paste its UUID into **Find by UUID** to issue a GET.
+1. On an empty database, select **Load test data** to populate the brand choices. Then select **New device** and create an available device. Use **Inventory** to filter by exact brand, state, or both. Change **Per page** and use **Previous** or **Next** to navigate results. Open a row or paste its UUID into **Find by UUID** to issue a GET.
 2. With **State events** showing **Live**, set the device state to **In use** and select **Save (PATCH)**. The state transition appears in the stream. Open the PATCH entry in **API activity** to inspect its payload and response.
 3. Try changing the brand or deleting the in-use device. The API returns 409 and the activity panel shows the error. Cancel the unsaved edit and reopen the device before making a state-only change.
 4. Set the state back to **Available** using **Replace (PUT)**, then delete the device. **Check health** calls the liveness and readiness endpoints and records both results in **API activity**.
+
+To try the brand refresh, open an available device on a brand with no in-use devices and edit its name without saving. Find the brand ID with `GET /brands`, then rename it with `PATCH /brands/{id}`. With the stream connected, the new brand name appears in the inventory, filter choices and open form. The edited device name stays in the form.
 
 ## Terminal demo
 
@@ -81,13 +83,21 @@ data: {"deviceId":"550e8400-e29b-41d4-a716-446655440000","previousState":"availa
 
 ```
 
-The brand PATCH and first DELETE return 409. The next PATCH emits the reverse transition. The final DELETE returns 204. Create, delete, name-only or brand-only updates, no-op updates and failed mutations produce no events.
+The brand PATCH and first DELETE return 409. The next PATCH emits the reverse transition. The final DELETE returns 204. Device creation, deletion, name-only or brand-only device updates, no-op device updates and failed device mutations produce no state events.
+
+Successful creation, renaming and deletion through the brand endpoints emit this frame after the write commits. Refresh `GET /brands` and any device views that show brand names.
+
+```text
+event: brands.changed
+data: {}
+
+```
 
 ## Persistence and delivery
 
 HTTP handlers decode requests and delegate business rules to the device service. The PostgreSQL repository locks the current row with `SELECT ... FOR UPDATE` inside a READ COMMITTED transaction. PATCH merges into the locked row, so concurrent writes to different fields preserve both changes. The service holds a per-device mutex stripe through commit and enqueue to preserve same-device event order within one API process.
 
-Delivery is best-effort with one API instance. The server sends heartbeat comments every 20 seconds, caps subscriptions at 128 and disconnects a subscriber whose 32-event buffer fills. Clients can reconnect and GET the current state. There is no replay, global ordering or atomic list-and-subscribe operation. A crash between commit and enqueue can lose an event. A connection failure during commit can leave the outcome uncertain. Use GET to confirm state before retrying a mutation. Direct database writes and additional API instances are outside the event ordering guarantee.
+Delivery is best-effort with one API instance. The server sends heartbeat comments every 20 seconds, caps subscriptions at 128 and disconnects a subscriber whose 32-event buffer fills. Clients can reconnect and fetch the current device list and brand catalog. There is no replay, global ordering or atomic list-and-subscribe operation. A crash between commit and enqueue can lose an event. A connection failure during commit can leave the outcome uncertain. Use GET to confirm state before retrying a mutation. Direct database writes and additional API instances are outside the event ordering guarantee.
 
 The local API binds to loopback in Compose. The service has no authentication. Potential extensions include access control, cursor pagination, a transactional outbox for durable delivery, and metrics for database and subscription health.
 
@@ -115,11 +125,12 @@ Run the readiness command again if PostgreSQL is still starting. Without `TEST_D
 | --- | --- |
 | Clients can create, read, replace, partially update and soft-delete devices. The API assigns the ID and creation timestamp, keeps both immutable and rejects invalid requests. | `TestDeviceREST`, `TestInvalidRequests` and the [database schema](../migrations/001_create_devices.sql) |
 | The device list supports brand and state filters, returns the filtered total before pagination and excludes soft-deleted devices. | `TestDevicePagination` and `TestListFiltersAndPagination` |
-| Clients can manage brands. Renames appear on linked devices, and referenced brands cannot be deleted. | `TestBrandREST` and `TestBrandRepository` |
+| Clients can manage brands. Renames appear on linked devices once none are in use. Referenced brands cannot be deleted. | `TestBrandREST` and `TestBrandRepository` |
 | An in-use device can change state. Attempts to change its name or brand or to delete it return 409. Concurrent mutations apply these rules to the latest committed row. | `TestApply`, `TestConcurrentMutations`, `TestUpdateReadsCommittedLockedRow` and `TestSoftDeleteWaitsForLockedRow` |
 | SSE subscribers receive committed state changes in per-device order within one API process. Failed mutations and updates that leave the state unchanged emit no state event. | `TestPublishOnlyAfterCommitInDeviceOrder`, `TestSSECommittedChanges` and `TestConcurrentCommittedEventChain` |
 | Compose runs migrations before starting the API, runs the API as a non-root user and preserves data across restarts. Readiness reports database outages. | [Compose configuration](../compose.yaml), [Dockerfile](../Dockerfile), `TestReadinessAndLiveness` and the startup steps in the [README](../README.md) |
 | The project builds, passes vet and passes unit and PostgreSQL integration tests with the race detector. | Commands in [Verification](#verification) |
+| Successful brand endpoint mutations notify SSE subscribers after commit, so clients can refresh brand choices and device views. | `TestBrandMutationsNotifySSESubscribers` and the [browser demo](#browser-demo) |
 | A new user can start the API, find the request and response schemas and try an SSE subscription. | [README](../README.md), [OpenAPI contract](../api/openapi.yaml) and [terminal demo](#terminal-demo) |
 
 ## How the API works and why
@@ -134,13 +145,13 @@ PUT requires all mutable fields and replaces them. PATCH changes only the fields
 
 The repository uses pgx for connection pooling and transactions, with SQL kept in the repository. Each device references a shared brand row through an indexed foreign key. Partial indexes support state filtering and newest-first listing for devices that have not been deleted. [Database schema](../migrations/001_create_devices.sql) · [PostgreSQL repository](../internal/postgres/device_repository.go)
 
-Before updating or deleting a device, the repository locks its row and checks the current state. If another request has just moved the device to `in-use`, an attempted rename or deletion sees that state and returns 409. PATCH also merges its fields into the locked row, so concurrent updates to different fields can both take effect. [PostgreSQL repository](../internal/postgres/device_repository.go)
+Before updating or deleting a device, the repository locks its row and checks the current state. If another request has just moved the device to `in-use`, an attempted rename or deletion sees that state and returns 409. PATCH also merges its fields into the locked row, so concurrent updates to different fields can both take effect. Device writes that enter `in-use` and brand renames lock the same brand row so the rename checks the committed device state. [PostgreSQL repository](../internal/postgres/device_repository.go)
 
 Deleting a device sets `deleted_at`. The row stays in the database and is excluded from device lookups, mutations and lists. Each list request reads the filtered count and page from the same database snapshot. Results can shift between page requests when devices are added, updated or deleted. [PostgreSQL repository](../internal/postgres/device_repository.go)
 
-### State change notifications
+### Device and brand notifications
 
-SSE lets the server push state changes over HTTP to clients such as the browser console. The service queues an event only after PostgreSQL commits the change. It serializes commit and enqueue for each device so subscribers receive that device's events in commit order within one API process. Bounded buffers and write deadlines keep slow subscribers from holding up device writes. See [persistence and delivery](#persistence-and-delivery) for the delivery guarantees. [Device service](../internal/device/service.go) · [SSE handler](../internal/httpapi/events.go) · [Event hub](../internal/event/hub.go)
+SSE lets the server push device state changes and brand catalog updates over HTTP. The service queues an event only after PostgreSQL commits the change. It serializes commit and enqueue for each device so subscribers receive that device's events in commit order within one API process. Bounded buffers and write deadlines keep slow subscribers from holding up device writes. See [persistence and delivery](#persistence-and-delivery) for the delivery guarantees. [Device service](../internal/device/service.go) · [SSE handler](../internal/httpapi/events.go) · [Event hub](../internal/event/hub.go)
 
 ### Startup and testing
 

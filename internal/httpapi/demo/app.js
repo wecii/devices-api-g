@@ -17,6 +17,9 @@ let activeFilters = new URLSearchParams();
 let offset = 0;
 let listVersion = 0;
 let brandVersion = 0;
+let brandCatalog = new Map();
+let editorRefreshPending = false;
+let editorRefreshVersion = 0;
 let refreshTimer;
 
 function node(tag, text, className) {
@@ -122,7 +125,10 @@ async function loadBrands() {
   }
   if (version !== brandVersion) return;
   status.hidden = true;
-  const brandNames = new Set(brands.map(brand => brand.name));
+  const previousCatalog = brandCatalog;
+  brandCatalog = new Map(brands.map(({ id, name }) => [name, id]));
+  const namesById = new Map(brands.map(({ id, name }) => [id, name]));
+  const currentName = name => brandCatalog.has(name) ? name : namesById.get(previousCatalog.get(name));
   for (const [select, placeholder] of [
     [filters.elements.brand, "All brands"],
     [editor.elements.brand, brands.length ? "Select a brand" : "No brands available"]
@@ -136,19 +142,69 @@ async function loadBrands() {
       return option;
     });
     select.replaceChildren(empty, ...options);
-    select.value = brandNames.has(current) ? current : "";
+    if (select === editor.elements.brand) {
+      selectEditorBrand(current);
+    } else {
+      select.value = currentName(current) ?? "";
+    }
   }
   const filteredBrand = activeFilters.get("brand");
-  if (filteredBrand && !brandNames.has(filteredBrand)) {
-    activeFilters.delete("brand");
+  const renamedFilter = currentName(filteredBrand);
+  if (filteredBrand && filteredBrand !== renamedFilter) {
+    if (renamedFilter) activeFilters.set("brand", renamedFilter);
+    else activeFilters.delete("brand");
     offset = 0;
-    await loadList();
   }
 }
 
-async function refreshInventory() {
+function selectEditorBrand(name) {
+  const select = editor.elements.brand;
+  select.querySelector("[data-unavailable]")?.remove();
+  if (name && !brandCatalog.has(name)) {
+    const option = node("option", `${name} (unavailable)`);
+    option.value = name;
+    option.dataset.unavailable = "";
+    select.append(option);
+  }
+  select.value = name;
+}
+
+async function refreshInventory(refreshEditor = false) {
   await loadBrands();
-  await loadList();
+  await Promise.all([loadList(), refreshEditor ? refreshSelectedDevice() : undefined]);
+}
+
+async function refreshSelectedDevice() {
+  if (!selected) return;
+  if (busy) {
+    editorRefreshPending = true;
+    return;
+  }
+
+  const previous = selected;
+  const version = ++editorRefreshVersion;
+  let latest;
+  try {
+    latest = await request("GET", devicePath(previous.id));
+  } catch (error) {
+    if (selected === previous && version === editorRefreshVersion) feedback(`Could not refresh the open device. ${error.message}`, "bad");
+    return;
+  }
+  if (selected !== previous || version !== editorRefreshVersion) return;
+  if (busy) {
+    editorRefreshPending = true;
+    return;
+  }
+
+  const draft = fields
+    .map(field => [field, editor.elements[field].value])
+    .filter(([field, value]) => value !== previous[field]);
+  showEditor(latest);
+  for (const [field, value] of draft) {
+    if (field === "brand") selectEditorBrand(value);
+    else editor.elements[field].value = value;
+  }
+  if (draft.length) feedback("Device data refreshed. Your unsaved edits were kept.");
 }
 
 function highlightSelection() {
@@ -225,8 +281,10 @@ function showEditor(device = null, create = false) {
   byId("save").textContent = create ? "Create device" : "Save (PATCH)";
   for (const id of ["put", "delete"]) byId(id).hidden = !device;
   editor.reset();
+  selectEditorBrand(device?.brand ?? "");
   if (device) {
-    for (const field of fields) editor.elements[field].value = device[field];
+    editor.elements.name.value = device.name;
+    editor.elements.state.value = device.state;
     stateBadge(device.state, byId("selected-state"));
     byId("selected-id").textContent = device.id;
     byId("selected-created").textContent = device.createdAt;
@@ -252,6 +310,10 @@ async function deviceAction(action) {
     feedback(error.message, "bad");
   } finally {
     setBusy(false);
+    if (editorRefreshPending) {
+      editorRefreshPending = false;
+      await refreshSelectedDevice();
+    }
   }
 }
 
@@ -309,7 +371,7 @@ function connect(refreshOnOpen = true) {
   source.addEventListener("open", () => {
     if (stream !== source) return;
     signal("stream-status", "Live", "ok");
-    if (refreshOnOpen) loadList();
+    if (refreshOnOpen) refreshInventory(true);
     refreshOnOpen = true;
   });
   source.addEventListener("error", () => {
@@ -326,7 +388,12 @@ function connect(refreshOnOpen = true) {
     if (stream !== source) return;
     addEvent(JSON.parse(event.data));
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(loadList, 150);
+    refreshTimer = setTimeout(() => refreshInventory(true), 150);
+  });
+  source.addEventListener("brands.changed", () => {
+    if (stream !== source) return;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => refreshInventory(true), 150);
   });
 }
 
@@ -375,12 +442,16 @@ editor.addEventListener("submit", event => {
       return;
     }
   }
+  if ("brand" in body && editor.elements.brand.selectedOptions[0]?.hasAttribute("data-unavailable")) {
+    feedback("Choose an available brand before saving.", "bad");
+    return;
+  }
   const path = selected ? devicePath(selected.id) : "/devices";
   deviceAction(async () => {
     const device = await request(method, path, body);
     showEditor(device);
     feedback(method === "POST" ? "Device created." : "Device updated.");
-    loadList();
+    refreshInventory();
   });
 });
 byId("delete").addEventListener("click", () => {
@@ -433,7 +504,7 @@ byId("cancel").addEventListener("click", () => {
   showEditor();
 });
 byId("check-health").addEventListener("click", checkHealth);
-byId("refresh").addEventListener("click", refreshInventory);
+byId("refresh").addEventListener("click", () => refreshInventory(true));
 byId("clear-activity").addEventListener("click", () => clearFeed(activity, "Requests and responses appear here."));
 byId("stream-toggle").addEventListener("click", () => {
   if (!stream) {

@@ -9,8 +9,14 @@ import (
 
 var ErrUnavailable = errors.New("subscriptions are unavailable")
 
+// Event carries either a device transition or a brand catalog invalidation.
+type Event struct {
+	device.StateChange
+	BrandsChanged bool
+}
+
 type Subscription struct {
-	Events <-chan device.StateChange
+	Events <-chan Event
 	Done   <-chan struct{}
 	cancel func()
 }
@@ -18,7 +24,7 @@ type Subscription struct {
 func (s Subscription) Cancel() { s.cancel() }
 
 type subscriber struct {
-	events chan device.StateChange
+	events chan Event
 	done   chan struct{}
 }
 
@@ -40,7 +46,7 @@ func (h *Hub) Subscribe() (Subscription, error) {
 	if h.closed || len(h.subscribers) >= h.limit {
 		return Subscription{}, ErrUnavailable
 	}
-	s := &subscriber{make(chan device.StateChange, h.buffer), make(chan struct{})}
+	s := &subscriber{make(chan Event, h.buffer), make(chan struct{})}
 	h.subscribers[s] = struct{}{}
 	return Subscription{s.events, s.done, func() {
 		h.mu.Lock()
@@ -52,6 +58,14 @@ func (h *Hub) Subscribe() (Subscription, error) {
 }
 
 func (h *Hub) Publish(change device.StateChange) {
+	h.publish(Event{StateChange: change})
+}
+
+func (h *Hub) PublishBrandsChanged() {
+	h.publish(Event{BrandsChanged: true})
+}
+
+func (h *Hub) publish(change Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for s := range h.subscribers {

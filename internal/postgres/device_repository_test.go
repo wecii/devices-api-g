@@ -19,73 +19,86 @@ func TestConcurrentMutations(t *testing.T) {
 	repo := postgres.New(pool)
 	first, second := device.NewService(repo, nil), device.NewService(repo, nil)
 	name, brand, available, inUse := "Router", "Acme", device.Available, device.InUse
+	newName, newBrand := "Switch", "Other"
 
-	for _, scenario := range []string{"state vs brand", "state vs delete", "name vs brand"} {
-		t.Run(scenario, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			d, err := first.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
-			if err != nil {
-				t.Fatal(err)
-			}
-			newName, newBrand := "Switch", "Other"
-			start := make(chan struct{})
-			results := make(chan error, 2)
-			go func() {
-				<-start
-				change := device.Changes{State: &inUse}
-				if scenario == "name vs brand" {
-					change = device.Changes{Name: &newName}
+	update := func(service *device.Service, changes device.Changes) func(context.Context, string) error {
+		return func(ctx context.Context, id string) error {
+			_, err := service.Update(ctx, id, changes)
+			return err
+		}
+	}
+	markInUse := update(first, device.Changes{State: &inUse})
+	changeBrand := update(second, device.Changes{Brand: &newBrand})
+
+	for _, scenario := range []struct {
+		name          string
+		first, second func(context.Context, string) error
+		check         func(*testing.T, context.Context, device.Device, device.Device, error, error, error)
+	}{
+		{
+			name: "state vs brand", first: markInUse, second: changeBrand,
+			check: func(t *testing.T, _ context.Context, original, got device.Device, stateErr, brandErr, readErr error) {
+				renamedFirst := brandErr == nil && got.Brand == newBrand
+				markedFirst := errors.Is(brandErr, device.ErrInUseUpdate) && got.Brand == brand
+				if stateErr != nil || readErr != nil || got.State != inUse || got.CreatedAt != original.CreatedAt || (!renamedFirst && !markedFirst) {
+					t.Fatalf("invalid serial result: state %v, brand %v, device %+v, read %v", stateErr, brandErr, got, readErr)
 				}
-				_, err := first.Update(ctx, d.ID, change)
-				results <- err
-			}()
-			go func() {
-				<-start
-				if scenario == "state vs delete" {
-					results <- second.Delete(ctx, d.ID)
-					return
-				}
-				_, err := second.Update(ctx, d.ID, device.Changes{Brand: &newBrand})
-				results <- err
-			}()
-			close(start)
-			a, b := <-results, <-results
-			got, err := first.Get(ctx, d.ID)
-			switch scenario {
-			case "state vs brand":
-				if err != nil || got.State != inUse || got.CreatedAt != d.CreatedAt ||
-					!validPair(a, b, device.ErrInUseUpdate, got.Brand == brand, got.Brand == newBrand) {
-					t.Fatalf("invalid serial result: %v, %v, %+v, %v", a, b, got, err)
-				}
-			case "state vs delete":
-				deleted := errors.Is(err, device.ErrNotFound) && oneSucceeded(a, b, device.ErrNotFound)
-				retained := err == nil && got.State == inUse && oneSucceeded(a, b, device.ErrInUseDelete)
+			},
+		},
+		{
+			name: "state vs delete", first: markInUse, second: second.Delete,
+			check: func(t *testing.T, ctx context.Context, original, got device.Device, stateErr, deleteErr, readErr error) {
+				deleted := deleteErr == nil && errors.Is(stateErr, device.ErrNotFound) && errors.Is(readErr, device.ErrNotFound)
+				retained := stateErr == nil && errors.Is(deleteErr, device.ErrInUseDelete) && readErr == nil && got.State == inUse
 				if !deleted && !retained {
-					t.Fatalf("invalid serial result: %v, %v, %+v, %v", a, b, got, err)
+					t.Fatalf("invalid serial result: state %v, delete %v, device %+v, read %v", stateErr, deleteErr, got, readErr)
+				}
+				wantState := inUse
+				if deleted {
+					wantState = available
 				}
 				var storedState device.State
 				var marked bool
-				if err := pool.QueryRow(ctx, "SELECT state, deleted_at IS NOT NULL FROM devices WHERE id = $1", d.ID).
-					Scan(&storedState, &marked); err != nil || marked != deleted ||
-					(deleted && storedState != available) || (retained && storedState != inUse) {
+				err := pool.QueryRow(ctx, "SELECT state, deleted_at IS NOT NULL FROM devices WHERE id = $1", original.ID).Scan(&storedState, &marked)
+				if err != nil || marked != deleted || storedState != wantState {
 					t.Fatalf("unexpected retained row: state %s, marked %t, error %v", storedState, marked, err)
 				}
-			case "name vs brand":
-				if a != nil || b != nil || err != nil || got.Name != newName || got.Brand != newBrand {
-					t.Fatalf("lost update: %v, %v, %+v, %v", a, b, got, err)
+			},
+		},
+		{
+			name: "name vs brand", first: update(first, device.Changes{Name: &newName}), second: changeBrand,
+			check: func(t *testing.T, _ context.Context, _, got device.Device, nameErr, brandErr, readErr error) {
+				if nameErr != nil || brandErr != nil || readErr != nil || got.Name != newName || got.Brand != newBrand {
+					t.Fatalf("lost update: name %v, brand %v, device %+v, read %v", nameErr, brandErr, got, readErr)
 				}
+			},
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			original, err := first.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+			if err != nil {
+				t.Fatal(err)
 			}
+
+			start := make(chan struct{})
+			firstResult, secondResult := make(chan error, 1), make(chan error, 1)
+			go func() {
+				<-start
+				firstResult <- scenario.first(ctx, original.ID)
+			}()
+			go func() {
+				<-start
+				secondResult <- scenario.second(ctx, original.ID)
+			}()
+			close(start)
+			firstErr, secondErr := <-firstResult, <-secondResult
+
+			got, readErr := first.Get(ctx, original.ID)
+			scenario.check(t, ctx, original, got, firstErr, secondErr, readErr)
 		})
 	}
-}
-
-func validPair(a, b, conflict error, unchanged, changed bool) bool {
-	return (a == nil && b == nil && changed) || (oneSucceeded(a, b, conflict) && unchanged)
-}
-
-func oneSucceeded(a, b, conflict error) bool {
-	return (a == nil && errors.Is(b, conflict)) || (b == nil && errors.Is(a, conflict))
 }
 
 func TestUpdateReadsCommittedLockedRow(t *testing.T) {
@@ -103,7 +116,7 @@ func TestUpdateReadsCommittedLockedRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer rollbackTestTransaction(t, tx)
 	if _, err := tx.Exec(ctx, "UPDATE devices SET state = 'in-use' WHERE id = $1", d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +126,7 @@ func TestUpdateReadsCommittedLockedRow(t *testing.T) {
 		_, err := service.Update(ctx, d.ID, device.Changes{Brand: &other})
 		result <- err
 	}()
-	waitForDeviceLock(t, ctx, pool, tx, result)
+	waitForRowLock(ctx, t, pool, tx, result)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -153,13 +166,13 @@ func TestSoftDeleteWaitsForLockedRow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(context.Background())
+			defer rollbackTestTransaction(t, tx)
 			if _, err := tx.Exec(ctx, tc.firstSQL, d.ID); err != nil {
 				t.Fatal(err)
 			}
 			result := make(chan error, 1)
 			go func() { result <- tc.second(ctx, d.ID) }()
-			waitForDeviceLock(t, ctx, pool, tx, result)
+			waitForRowLock(ctx, t, pool, tx, result)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -170,7 +183,7 @@ func TestSoftDeleteWaitsForLockedRow(t *testing.T) {
 	}
 }
 
-func waitForDeviceLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx, result <-chan error) {
+func waitForRowLock(ctx context.Context, t *testing.T, pool *pgxpool.Pool, tx pgx.Tx, result <-chan error) {
 	t.Helper()
 	// Observe the actual row-lock wait before releasing the first transaction.
 	for {
@@ -189,5 +202,14 @@ func waitForDeviceLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tx
 			t.Fatal(ctx.Err())
 		case <-time.After(5 * time.Millisecond):
 		}
+	}
+}
+
+func rollbackTestTransaction(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("roll back test transaction: %v", err)
 	}
 }

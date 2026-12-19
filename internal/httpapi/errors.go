@@ -52,6 +52,8 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		(&apiError{404, "brand_not_found", "Brand not found."}).write(w)
 	case errors.Is(err, device.ErrBrandExists):
 		(&apiError{409, "brand_already_exists", "A brand with this name already exists."}).write(w)
+	case errors.Is(err, device.ErrBrandInUse):
+		(&apiError{409, "brand_in_use", "A brand referenced by an in-use device cannot be renamed."}).write(w)
 	case errors.Is(err, device.ErrBrandReferenced):
 		(&apiError{409, "brand_referenced", "A device still references this brand."}).write(w)
 	default:

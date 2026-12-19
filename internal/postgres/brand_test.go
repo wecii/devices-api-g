@@ -117,3 +117,47 @@ func TestBrandRepository(t *testing.T) {
 		t.Fatalf("get missing brand: %v", err)
 	}
 }
+
+func TestBrandRenameChecksStateAfterLockWait(t *testing.T) {
+	pool := testdb.Open(t)
+	repo := postgres.New(pool)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	brand, err := repo.CreateBrand(ctx, "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := repo.Create(ctx, device.Device{
+		ID: "00000000-0000-0000-0000-000000000001", Name: "Router",
+		Brand: brand.Name, State: device.Available,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackTestTransaction(t, tx)
+	if _, err := tx.Exec(ctx, "SELECT id FROM brands WHERE id = $1 FOR KEY SHARE", brand.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "UPDATE devices SET state = 'in-use' WHERE id = $1", d.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := repo.UpdateBrand(ctx, brand.ID, "Renamed")
+		result <- err
+	}()
+	waitForRowLock(ctx, t, pool, tx, result)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, device.ErrBrandInUse) {
+		t.Fatalf("rename returned %v, want %v", err, device.ErrBrandInUse)
+	}
+}

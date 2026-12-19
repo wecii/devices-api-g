@@ -1,6 +1,6 @@
 # Devices API
 
-A Go REST API backed by PostgreSQL for managing devices and brands. Clients can subscribe to device state changes through Server-Sent Events (SSE).
+A Go REST API backed by PostgreSQL for managing devices and brands. Clients can subscribe to device state changes and brand catalog updates through Server-Sent Events (SSE).
 
 ## Quick start
 
@@ -27,7 +27,7 @@ To stop the stack and keep local data, run `docker compose down`.
 | `GET` | `/devices/{id}` | Get a device |
 | `PUT`, `PATCH` | `/devices/{id}` | Replace or partially update a device |
 | `DELETE` | `/devices/{id}` | Soft-delete a device |
-| `GET` | `/devices/events` | Stream device state changes via SSE |
+| `GET` | `/devices/events` | Stream device state changes and brand updates via SSE |
 | `GET`, `POST` | `/brands` | List or create brands |
 | `GET` | `/brands/{id}` | Get a brand |
 | `PUT`, `PATCH` | `/brands/{id}` | Rename a brand |

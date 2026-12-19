@@ -14,6 +14,7 @@ type Brand struct {
 var (
 	ErrBrandNotFound   = errors.New("brand not found")
 	ErrBrandExists     = errors.New("brand already exists")
+	ErrBrandInUse      = errors.New("brand is referenced by an in-use device")
 	ErrBrandReferenced = errors.New("brand is referenced by a device")
 )
 

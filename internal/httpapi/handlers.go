@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -87,11 +88,21 @@ func (a *API) normal(next http.HandlerFunc) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		rc := http.NewResponseController(w)
-		_ = rc.SetReadDeadline(time.Now().Add(5 * time.Second))
-		defer rc.SetReadDeadline(time.Time{})
-		_ = rc.SetWriteDeadline(time.Now().Add(7 * time.Second))
-		defer rc.SetWriteDeadline(time.Time{})
+		a.checkDeadline(ctx, "set read deadline", rc.SetReadDeadline(time.Now().Add(5*time.Second)))
+		defer func() {
+			a.checkDeadline(ctx, "clear read deadline", rc.SetReadDeadline(time.Time{}))
+		}()
+		a.checkDeadline(ctx, "set write deadline", rc.SetWriteDeadline(time.Now().Add(7*time.Second)))
+		defer func() {
+			a.checkDeadline(ctx, "clear write deadline", rc.SetWriteDeadline(time.Time{}))
+		}()
 		next(w, r.WithContext(ctx))
+	}
+}
+
+func (a *API) checkDeadline(ctx context.Context, operation string, err error) {
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		a.logger.WarnContext(ctx, "HTTP deadline operation failed", "operation", operation, "error", err)
 	}
 }
 

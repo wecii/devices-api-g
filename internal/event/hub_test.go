@@ -17,7 +17,7 @@ func TestBackpressureAndClose(t *testing.T) {
 	first := device.StateChange{DeviceID: "id", PreviousState: device.Available, NewState: device.InUse}
 	second := device.StateChange{DeviceID: "id", PreviousState: device.InUse, NewState: device.Inactive}
 	hub.Publish(first)
-	if got := <-fast.Events; got != first {
+	if got := <-fast.Events; got.StateChange != first || got.BrandsChanged {
 		t.Fatalf("first event = %+v", got)
 	}
 	hub.Publish(second)
@@ -26,7 +26,7 @@ func TestBackpressureAndClose(t *testing.T) {
 	default:
 		t.Fatal("slow subscriber was not disconnected")
 	}
-	if got := <-fast.Events; got != second {
+	if got := <-fast.Events; got.StateChange != second || got.BrandsChanged {
 		t.Fatalf("second event = %+v", got)
 	}
 	slow.Cancel()

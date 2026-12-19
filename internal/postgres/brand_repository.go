@@ -28,7 +28,27 @@ func (r *Repository) GetBrand(ctx context.Context, id int64) (device.Brand, erro
 }
 
 func (r *Repository) UpdateBrand(ctx context.Context, id int64, name string) (device.Brand, error) {
-	return scanBrand(r.pool.QueryRow(ctx, "UPDATE brands SET name = $2 WHERE id = $1 RETURNING id, name", id, name))
+	var updated device.Brand
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT 1 FROM brands WHERE id = $1 FOR UPDATE", id).Scan(new(int)); err != nil {
+			return err
+		}
+		// Read after acquiring the lock so device writes that held it are visible.
+		var inUse bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM devices WHERE brand_id = $1 AND state = 'in-use' AND deleted_at IS NULL)", id).Scan(&inUse); err != nil {
+			return err
+		}
+		if inUse {
+			return device.ErrBrandInUse
+		}
+		var err error
+		updated, err = scanBrand(tx.QueryRow(ctx, "UPDATE brands SET name = $2 WHERE id = $1 RETURNING id, name", id, name))
+		return err
+	})
+	if err != nil {
+		return device.Brand{}, brandError(err)
+	}
+	return updated, nil
 }
 
 func (r *Repository) DeleteBrand(ctx context.Context, id int64) error {

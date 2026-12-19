@@ -32,7 +32,9 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 		if err := rc.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			return err
 		}
-		defer rc.SetWriteDeadline(time.Time{})
+		defer func() {
+			a.checkDeadline(r.Context(), "clear SSE write deadline", rc.SetWriteDeadline(time.Time{}))
+		}()
 		if _, err := fmt.Fprint(w, frame); err != nil {
 			return err
 		}
@@ -59,6 +61,12 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			case <-sub.Done:
 				return
 			default:
+			}
+			if change.BrandsChanged {
+				if err := write("event: brands.changed\ndata: {}\n\n"); err != nil {
+					return
+				}
+				continue
 			}
 			data, err := json.Marshal(stateChangeResponse{change.DeviceID, change.PreviousState, change.NewState})
 			if err != nil || write("event: device.state.changed\ndata: "+string(data)+"\n\n") != nil {

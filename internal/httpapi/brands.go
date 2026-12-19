@@ -41,6 +41,7 @@ func (a *API) brandCollection(w http.ResponseWriter, r *http.Request) {
 			a.writeError(w, r, err)
 			return
 		}
+		a.publishBrandsChanged()
 		w.Header().Set("Location", "/brands/"+strconv.FormatInt(brand.ID, 10))
 		writeJSON(w, http.StatusCreated, brand)
 	default:
@@ -79,11 +80,20 @@ func (a *API) brandItem(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, err)
 		return
 	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		a.publishBrandsChanged()
+	}
 	if r.Method == http.MethodDelete {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	writeJSON(w, http.StatusOK, brand)
+}
+
+func (a *API) publishBrandsChanged() {
+	if a.hub != nil {
+		a.hub.PublishBrandsChanged()
+	}
 }
 
 func decodeBrandName(w http.ResponseWriter, r *http.Request) (string, *apiError) {

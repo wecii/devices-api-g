@@ -35,9 +35,11 @@ func Open(t *testing.T) *pgxpool.Pool {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		defer admin.Close(ctx)
 		if _, err := admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 			t.Error(err)
+		}
+		if err := admin.Close(ctx); err != nil {
+			t.Errorf("close test database connection: %v", err)
 		}
 	})
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {

@@ -30,45 +30,8 @@ func TestSSECommittedChanges(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	subscribe := func() *bufio.Reader {
-		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/devices/events", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := server.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { resp.Body.Close() })
-		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
-			t.Fatalf("invalid SSE response: %+v", resp)
-		}
-		reader := bufio.NewReader(resp.Body)
-		if line, err := reader.ReadString('\n'); err != nil || line != ": connected\n" {
-			t.Fatalf("SSE handshake: %q, %v", line, err)
-		}
-		if line, err := reader.ReadString('\n'); err != nil || line != "\n" {
-			t.Fatalf("SSE handshake delimiter: %q, %v", line, err)
-		}
-		return reader
-	}
-	readEvent := func(reader *bufio.Reader) stateChangeResponse {
-		t.Helper()
-		if line, err := reader.ReadString('\n'); err != nil || line != "event: device.state.changed\n" {
-			t.Fatalf("event header: %q, %v", line, err)
-		}
-		line, err := reader.ReadString('\n')
-		var change stateChangeResponse
-		if err != nil || !strings.HasPrefix(line, "data: ") || json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &change) != nil {
-			t.Fatalf("event data: %q, %v", line, err)
-		}
-		if line, err := reader.ReadString('\n'); err != nil || line != "\n" {
-			t.Fatalf("event delimiter: %q, %v", line, err)
-		}
-		return change
-	}
-	first, second := subscribe(), subscribe()
+	first := subscribeToDeviceEvents(t, ctx, server)
+	second := subscribeToDeviceEvents(t, ctx, server)
 	handler := api.Handler()
 	if rec := request(handler, "GET", "/devices/events", "", ""); rec.Code != 503 {
 		t.Fatalf("subscription limit returned %d", rec.Code)
@@ -110,7 +73,7 @@ func TestSSECommittedChanges(t *testing.T) {
 
 	call("PATCH", path, `{"state":"in-use","brand":"Updated"}`, 200)
 	for _, reader := range []*bufio.Reader{first, second} {
-		if change := readEvent(reader); change != (stateChangeResponse{id, device.Available, device.InUse}) {
+		if change := readDeviceEvent(t, reader); change != (stateChangeResponse{id, device.Available, device.InUse}) {
 			t.Fatalf("unexpected event: %+v", change)
 		}
 	}
@@ -122,7 +85,7 @@ func TestSSECommittedChanges(t *testing.T) {
 	call("DELETE", path, "", 409)
 	call("PATCH", path, `{"state":"available"}`, 200)
 	for _, reader := range []*bufio.Reader{first, second} {
-		if change := readEvent(reader); change != (stateChangeResponse{id, device.InUse, device.Available}) {
+		if change := readDeviceEvent(t, reader); change != (stateChangeResponse{id, device.InUse, device.Available}) {
 			t.Fatalf("unexpected event: %+v", change)
 		}
 	}
@@ -133,6 +96,50 @@ func TestSSECommittedChanges(t *testing.T) {
 			t.Fatalf("expected stream shutdown, got %q, %v", line, err)
 		}
 	}
+}
+
+func subscribeToDeviceEvents(t *testing.T, ctx context.Context, server *httptest.Server) *bufio.Reader {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/devices/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close SSE response: %v", err)
+		}
+	})
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("invalid SSE response: %+v", resp)
+	}
+	reader := bufio.NewReader(resp.Body)
+	if line, err := reader.ReadString('\n'); err != nil || line != ": connected\n" {
+		t.Fatalf("SSE handshake: %q, %v", line, err)
+	}
+	if line, err := reader.ReadString('\n'); err != nil || line != "\n" {
+		t.Fatalf("SSE handshake delimiter: %q, %v", line, err)
+	}
+	return reader
+}
+
+func readDeviceEvent(t *testing.T, reader *bufio.Reader) stateChangeResponse {
+	t.Helper()
+	if line, err := reader.ReadString('\n'); err != nil || line != "event: device.state.changed\n" {
+		t.Fatalf("event header: %q, %v", line, err)
+	}
+	line, err := reader.ReadString('\n')
+	var change stateChangeResponse
+	if err != nil || !strings.HasPrefix(line, "data: ") || json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &change) != nil {
+		t.Fatalf("event data: %q, %v", line, err)
+	}
+	if line, err := reader.ReadString('\n'); err != nil || line != "\n" {
+		t.Fatalf("event delimiter: %q, %v", line, err)
+	}
+	return change
 }
 
 func TestSSEDisconnectReleasesSubscription(t *testing.T) {
@@ -155,7 +162,9 @@ func TestSSEDisconnectReleasesSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close SSE response: %v", err)
+	}
 	select {
 	case <-finished:
 	case <-ctx.Done():

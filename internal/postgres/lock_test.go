@@ -25,7 +25,7 @@ func TestUpdateAfterBlockingTransactionRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer rollbackTestTransaction(t, tx)
 	if _, err := tx.Exec(ctx, "UPDATE devices SET state = 'in-use' WHERE id = $1", d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestUpdateAfterBlockingTransactionRollsBack(t *testing.T) {
 		_, err := service.Update(ctx, d.ID, device.Changes{Brand: &newBrand})
 		result <- err
 	}()
-	waitForDeviceLock(t, ctx, pool, tx, result)
+	waitForRowLock(ctx, t, pool, tx, result)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestCanceledUpdateWaitingForRowLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer rollbackTestTransaction(t, tx)
 	if _, err := tx.Exec(ctx, "UPDATE devices SET name = 'Switch' WHERE id = $1", d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestCanceledUpdateWaitingForRowLock(t *testing.T) {
 		_, err := service.Update(waiting, d.ID, device.Changes{Brand: &newBrand})
 		result <- err
 	}()
-	waitForDeviceLock(t, ctx, pool, tx, result)
+	waitForRowLock(ctx, t, pool, tx, result)
 	stop()
 	select {
 	case err := <-result:
