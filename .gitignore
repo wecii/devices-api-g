@@ -1,0 +1,6 @@
+.env
+/api-server
+/coverage.out
+
+/ignored
+ignored
