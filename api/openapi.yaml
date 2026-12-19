@@ -1,0 +1,413 @@
+openapi: 3.1.1
+info:
+  title: Devices API
+  version: 2.0.0
+  description: |
+    Manage devices in PostgreSQL and subscribe to committed state changes.
+    Error responses have a stable code. Responses include an X-Request-ID header.
+    Unsupported methods return 405 with an Allow header.
+servers:
+  - url: http://127.0.0.1:8080
+security: []
+paths:
+  /brands:
+    get:
+      operationId: listBrands
+      summary: List brands in name order
+      responses:
+        '200':
+          description: Brand list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Brand'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: createBrand
+      summary: Create a brand with a unique, case-sensitive name
+      requestBody: {$ref: '#/components/requestBodies/BrandName'}
+      responses:
+        '201':
+          description: Brand created
+          headers:
+            Location:
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Brand'}
+        '409': {$ref: '#/components/responses/BrandNameConflict'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /brands/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer, format: int64, minimum: 1}
+    get:
+      operationId: getBrand
+      summary: Get a brand
+      responses:
+        '200': {$ref: '#/components/responses/Brand'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/BrandNotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    put:
+      operationId: replaceBrand
+      summary: Rename a brand
+      description: Devices referencing the brand display the new name.
+      requestBody: {$ref: '#/components/requestBodies/BrandName'}
+      responses:
+        '200': {$ref: '#/components/responses/Brand'}
+        '404': {$ref: '#/components/responses/BrandNotFound'}
+        '409': {$ref: '#/components/responses/BrandNameConflict'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      operationId: updateBrand
+      summary: Rename a brand
+      description: Devices referencing the brand display the new name.
+      requestBody: {$ref: '#/components/requestBodies/BrandName'}
+      responses:
+        '200': {$ref: '#/components/responses/Brand'}
+        '404': {$ref: '#/components/responses/BrandNotFound'}
+        '409': {$ref: '#/components/responses/BrandNameConflict'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    delete:
+      operationId: deleteBrand
+      summary: Delete an unreferenced brand
+      responses:
+        '204':
+          description: Brand deleted
+        '409':
+          description: A device, including a soft-deleted device, references this brand.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/BrandNotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /devices:
+    get:
+      operationId: listDevices
+      summary: List devices in descending creation time and ID order
+      description: |
+        Combine filters with AND. Soft-deleted devices are excluded from items and total.
+        Empty, repeated and unknown query parameters are rejected.
+      parameters:
+        - name: brand
+          in: query
+          description: Exact, case-sensitive match.
+          schema: {type: string, minLength: 1}
+        - name: state
+          in: query
+          schema: {$ref: '#/components/schemas/State'}
+        - name: limit
+          in: query
+          description: Maximum number of devices in the page.
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: offset
+          in: query
+          description: Number of matching devices to skip before returning items.
+          schema: {type: integer, format: int64, minimum: 0, maximum: 9223372036854775807, default: 0}
+      responses:
+        '200':
+          description: Matching page. An offset at or beyond the end returns an empty items array and the filtered total.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DevicePage'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: createDevice
+      summary: Create a device
+      requestBody: {$ref: '#/components/requestBodies/Full'}
+      responses:
+        '201':
+          description: Device created. The server assigns its ID and creation time.
+          headers:
+            Location:
+              description: Relative URL of the created device.
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Device'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /devices/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: getDevice
+      summary: Get a device
+      responses:
+        '200': {$ref: '#/components/responses/Device'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    put:
+      operationId: replaceDeviceFields
+      summary: Replace all mutable fields of an existing device
+      requestBody: {$ref: '#/components/requestBodies/Full'}
+      responses:
+        '200': {$ref: '#/components/responses/Device'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InUseUpdate'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      operationId: updateDeviceFields
+      summary: Change one or more mutable fields of an existing device
+      requestBody:
+        required: true
+        description: Send a single object up to 16 KiB. Duplicate keys and explicit null values are rejected.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PartialDeviceInput'}
+            example: {state: in-use}
+      responses:
+        '200': {$ref: '#/components/responses/Device'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InUseUpdate'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    delete:
+      operationId: deleteDevice
+      summary: Soft-delete a device outside the in-use state
+      description: Records the deletion timestamp, hides the device from the API and emits no state change event.
+      responses:
+        '204': {description: Device soft-deleted.}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The persisted state is in-use.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /devices/events:
+    get:
+      operationId: subscribeToStateChanges
+      summary: Subscribe to committed state changes
+      description: |
+        The stream starts with a comment and sends heartbeat comments every 20 seconds.
+        Each device.state.changed frame contains a JSON object with deviceId (UUID),
+        previousState and newState. Both states are available, in-use or inactive.
+        Delivery is best-effort. Reconnect and read current state after a disconnect.
+      responses:
+        '200':
+          description: Long-lived stream of events for all devices.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-cache}
+          content:
+            text/event-stream:
+              schema: {type: string}
+              example: |+
+                event: device.state.changed
+                data: {"deviceId":"550e8400-e29b-41d4-a716-446655440000","previousState":"available","newState":"in-use"}
+
+        '503':
+          description: The subscriber limit was reached or the hub is shutting down.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /health/live:
+    get:
+      operationId: liveness
+      summary: Check process liveness
+      responses:
+        '200': {$ref: '#/components/responses/Healthy'}
+  /health/ready:
+    get:
+      operationId: readiness
+      summary: Check database connectivity
+      responses:
+        '200': {$ref: '#/components/responses/Healthy'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  requestBodies:
+    BrandName:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            additionalProperties: false
+            properties:
+              name: {type: string, minLength: 1, maxLength: 255}
+    Full:
+      required: true
+      description: Send a single object up to 16 KiB. Duplicate keys and explicit null values are rejected.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/FullDeviceInput'}
+          example: {name: Router A, brand: Acme, state: available}
+  responses:
+    Brand:
+      description: Brand details
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Brand'}
+    BrandNotFound:
+      description: Brand not found
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    BrandNameConflict:
+      description: A brand with the same name already exists
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Device:
+      description: Stored device.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Device'}
+    Invalid:
+      description: Invalid UUID, JSON, filter, field or missing required value.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: The UUID does not identify an active device. Missing and soft-deleted devices return the same response.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InUseUpdate:
+      description: The persisted state is in-use and the update would change the name or brand.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    TooLarge:
+      description: The body exceeds 16 KiB.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    UnsupportedMedia:
+      description: This operation requires application/json.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Internal:
+      description: Unexpected internal error.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: Database unavailable or operation timed out.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Healthy:
+      description: Check succeeded.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: {type: string, const: ok}
+  schemas:
+    Brand:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: integer, format: int64, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 255}
+    DevicePage:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Device'}
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Count of all matching devices before pagination, excluding soft-deleted rows.
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, format: int64, minimum: 0}
+      examples:
+        - {items: [], total: 0, limit: 20, offset: 0}
+    State:
+      type: string
+      enum: [available, in-use, inactive]
+    Label:
+      type: string
+      description: Contains 1 to 255 Unicode characters after leading and trailing whitespace are trimmed.
+      pattern: '\S'
+    PartialDeviceInput:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {$ref: '#/components/schemas/Label'}
+        brand: {$ref: '#/components/schemas/Label'}
+        state: {$ref: '#/components/schemas/State'}
+    FullDeviceInput:
+      allOf:
+        - $ref: '#/components/schemas/PartialDeviceInput'
+        - required: [name, brand, state]
+    Device:
+      type: object
+      additionalProperties: false
+      required: [id, name, brand, state, createdAt]
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        name: {type: string, minLength: 1, maxLength: 255}
+        brand: {type: string, minLength: 1, maxLength: 255}
+        state: {$ref: '#/components/schemas/State'}
+        createdAt: {type: string, format: date-time, readOnly: true, description: Creation timestamp in UTC.}
+      examples:
+        - id: 550e8400-e29b-41d4-a716-446655440000
+          name: Router A
+          brand: Acme
+          state: available
+          createdAt: '2026-01-01T12:00:00Z'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}
+      examples:
+        - error:
+            code: device_in_use
+            message: Name and brand cannot be changed while the device is in use.

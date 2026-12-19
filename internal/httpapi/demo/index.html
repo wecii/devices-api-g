@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Device Console</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="product"><span class="product-icon" aria-hidden="true"></span>Device Console</div>
+      <div class="health">
+        <span class="signal" id="live-status" data-tone="idle">Liveness <strong>Checking</strong></span>
+        <span class="signal" id="ready-status" data-tone="idle">Readiness <strong>Checking</strong></span>
+        <button class="button compact" id="check-health">Check health</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="page-heading">
+      <div>
+        <h1>Devices</h1>
+        <p>Manage devices and watch committed state changes in real time.</p>
+      </div>
+      <div class="page-actions">
+        <button class="button" id="load-test-data" type="button">Load test data</button>
+        <button class="button primary" id="new-device"><span aria-hidden="true">+</span> New device</button>
+      </div>
+    </section>
+    <div class="workspace">
+      <div class="column">
+        <section class="panel" aria-labelledby="inventory-heading">
+          <div class="panel-heading">
+            <div class="heading-with-count"><h2 id="inventory-heading">Inventory</h2><span id="device-count" class="count">—</span></div>
+            <button class="button compact" id="refresh">Refresh</button>
+          </div>
+          <form id="filters" class="controls">
+            <label>Brand<select name="brand"><option value="">All brands</option></select></label>
+            <label>State<select name="state">
+              <option value="">All states</option>
+              <option value="available">Available</option>
+              <option value="in-use">In use</option>
+              <option value="inactive">Inactive</option>
+            </select></label>
+            <button class="button" type="submit">Apply</button>
+            <button class="button quiet" type="reset">Clear</button>
+          </form>
+          <p class="feedback" id="brand-feedback" role="status" data-tone="bad" hidden></p>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">Device</th><th scope="col">Brand</th><th scope="col">State</th><th scope="col">Created (UTC)</th></tr></thead>
+              <tbody id="devices"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="inventory-message" role="status">Loading devices…</div>
+          <div class="pagination" aria-label="Inventory pagination">
+            <label for="page-limit">Per page</label>
+            <select id="page-limit">
+              <option value="5">5</option>
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+            <span id="page-range" role="status"></span>
+            <button class="button compact" id="previous-page" disabled>Previous</button>
+            <button class="button compact" id="next-page" disabled>Next</button>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="activity-heading">
+          <div class="panel-heading">
+            <h2 id="activity-heading">API activity</h2>
+            <button class="button compact" id="clear-activity">Clear</button>
+          </div>
+          <div id="activity" class="feed"><p class="empty">Requests and responses appear here.</p></div>
+        </section>
+      </div>
+      <aside class="column" aria-label="Device actions and state events">
+        <section class="panel" aria-labelledby="detail-heading">
+          <div class="panel-heading"><h2 id="detail-heading">Device details</h2></div>
+          <form id="lookup" class="lookup">
+            <label>Find by UUID<input name="id" placeholder="Paste device UUID" required spellcheck="false" autocomplete="off"></label>
+            <button class="button" type="submit">Load</button>
+          </form>
+          <p class="feedback" role="status" id="feedback" hidden></p>
+          <p class="empty" id="detail-empty">Select a device to inspect or edit it.</p>
+          <form id="editor" class="editor" hidden>
+            <div class="metadata" id="metadata" hidden>
+              <span id="selected-state" class="state"></span>
+              <dl><dt>UUID</dt><dd id="selected-id"></dd><dt>Created (UTC)</dt><dd id="selected-created"></dd></dl>
+              <p id="rule" hidden>While in use, the device cannot be renamed, rebranded or deleted.</p>
+            </div>
+            <div class="labels">
+              <label>Name<input name="name" required placeholder="Router A"></label>
+              <label>Brand<select name="brand" required><option value="">Loading brands…</option></select></label>
+            </div>
+            <label>State<select name="state">
+              <option value="available">Available</option>
+              <option value="in-use">In use</option>
+              <option value="inactive">Inactive</option>
+            </select></label>
+            <div class="editor-actions">
+              <button class="button primary" id="save" type="submit">Save (PATCH)</button>
+              <button class="button" id="put" value="PUT" type="submit" hidden>Replace (PUT)</button>
+              <button class="button danger" id="delete" type="button" hidden>Delete</button>
+              <button class="button" id="cancel" type="button">Cancel</button>
+            </div>
+          </form>
+        </section>
+        <section class="panel events-panel" aria-labelledby="events-heading">
+          <div class="panel-heading">
+            <h2 id="events-heading">State events</h2>
+            <span class="signal" id="stream-status" data-tone="idle" role="status"><strong>Connecting</strong></span>
+          </div>
+          <div class="event-toolbar">
+            <code>GET /devices/events</code>
+            <button class="button compact" id="stream-toggle">Disconnect</button>
+          </div>
+          <ol id="events" class="feed"></ol>
+          <p class="empty" id="events-empty">Change a device’s state to see an event.</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>
