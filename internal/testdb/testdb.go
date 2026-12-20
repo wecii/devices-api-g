@@ -61,3 +61,13 @@ func Open(t *testing.T) *pgxpool.Pool {
 	}
 	return pool
 }
+
+func SeedBrands(t *testing.T, pool *pgxpool.Pool, names ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const query = "INSERT INTO brands (name) SELECT unnest($1::text[])"
+	if _, err := pool.Exec(ctx, query, names); err != nil {
+		t.Fatal(err)
+	}
+}

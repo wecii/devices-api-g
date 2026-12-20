@@ -1,4 +1,5 @@
 .git
+ignored/
 .env*
 coverage.out
 api-server

@@ -60,8 +60,12 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, args []str
 	defer hub.Close()
 	repo := postgres.New(pool)
 	service := device.NewService(repo, hub.Publish)
+	api := httpapi.New(service, hub, pool.Ping, logger).WithBrands(repo)
+	if cfg.DatabaseDemo {
+		api.WithDatabaseDemo(repo.ReadDemoTable)
+	}
 	server := &http.Server{
-		Handler:           httpapi.New(service, hub, pool.Ping, logger).WithBrands(repo).Handler(),
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
@@ -102,6 +106,9 @@ func migrate(ctx context.Context, config *pgx.ConnConfig, logger *slog.Logger) e
 		_ = conn.Close(ctx)
 	}()
 	if err := migrations.Apply(ctx, conn); err != nil {
+		if errors.Is(err, migrations.ErrSchemaMismatch) {
+			return err
+		}
 		return fmt.Errorf("apply schema migration: %T", err)
 	}
 	logger.Info("database schema is up to date")

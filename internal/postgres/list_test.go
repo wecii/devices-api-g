@@ -11,18 +11,25 @@ import (
 )
 
 func TestListFiltersAndPagination(t *testing.T) {
-	repo := postgres.New(testdb.Open(t))
+	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme", "Other")
+	repo := postgres.New(pool)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	var switchPosition device.ListPosition
 	for _, d := range []device.Device{
 		{ID: "00000000-0000-0000-0000-000000000001", Name: "Router", Brand: "Acme", State: device.Available},
 		{ID: "00000000-0000-0000-0000-000000000002", Name: "Switch", Brand: "Acme", State: device.InUse},
 		{ID: "00000000-0000-0000-0000-000000000003", Name: "Bridge", Brand: "Other", State: device.Available},
 		{ID: "00000000-0000-0000-0000-000000000004", Name: "Deleted", Brand: "Acme", State: device.Available},
 	} {
-		if _, err := repo.Create(ctx, d); err != nil {
+		created, err := repo.Create(ctx, d)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if d.Name == "Switch" {
+			switchPosition = device.ListPosition{CreatedAt: created.CreatedAt, ID: created.ID}
 		}
 		if d.Name == "Deleted" {
 			if err := repo.Delete(ctx, d.ID, func(device.Device) error { return nil }); err != nil {
@@ -33,30 +40,29 @@ func TestListFiltersAndPagination(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		options device.ListOptions
-		total   int64
 		item    string
 	}{
-		{"combined filters", device.ListOptions{Brand: "Acme", State: device.Available, Limit: 1}, 1, "Router"},
-		{"state filter", device.ListOptions{State: device.InUse, Limit: 1}, 1, "Switch"},
-		{"second page", device.ListOptions{Brand: "Acme", Limit: 1, Offset: 1}, 2, "Router"},
-		{"past end", device.ListOptions{Brand: "Acme", Limit: 1, Offset: 2}, 2, ""},
+		{"combined filters", device.ListOptions{Brands: []string{"Acme"}, States: []device.State{device.Available}, Limit: 1}, "Router"},
+		{"state filter", device.ListOptions{States: []device.State{device.InUse}, Limit: 1}, "Switch"},
+		{"second page", device.ListOptions{Brands: []string{"Acme"}, Limit: 1, Before: &switchPosition}, "Router"},
+		{"soft-deleted search match", device.ListOptions{Brands: []string{"Acme"}, Limit: 1, Search: "Deleted"}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			page, err := repo.List(ctx, test.options)
-			if err != nil || page.Total != test.total {
-				t.Fatalf("page = %+v, error = %v", page, err)
+			items, err := repo.List(ctx, test.options)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if test.item == "" {
-				if page.Items == nil || len(page.Items) != 0 {
-					t.Fatalf("expected an empty page, got %+v", page.Items)
+				if items == nil || len(items) != 0 {
+					t.Fatalf("expected an empty page, got %+v", items)
 				}
-			} else if len(page.Items) != 1 || page.Items[0].Name != test.item {
-				t.Fatalf("expected %q, got %+v", test.item, page.Items)
+			} else if len(items) != 1 || items[0].Name != test.item {
+				t.Fatalf("expected %q, got %+v", test.item, items)
 			}
 		})
 	}
 
-	// A negative limit is rejected by PostgreSQL after the count succeeds.
+	// A negative limit is rejected by PostgreSQL.
 	if _, err := repo.List(ctx, device.ListOptions{Limit: -1}); err == nil {
 		t.Fatal("negative limit succeeded")
 	}

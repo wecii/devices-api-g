@@ -68,19 +68,31 @@ func TestBrandREST(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &linked); err != nil || linked.Brand != "Updated" {
 		t.Fatalf("linked device: %s, error %v", body, err)
 	}
+	check("DELETE", otherPath, "", 204)
+	for _, mutation := range []struct{ method, path, body string }{
+		{"POST", "/devices", `{"name":"Switch","brand":"Other","state":"available"}`},
+		{"POST", "/devices", `{"name":"Switch","brand":"Unknown","state":"available"}`},
+		{"PUT", devicePath, `{"name":"Switch","brand":"Other","state":"available"}`},
+		{"PATCH", devicePath, `{"brand":"Unknown","state":"inactive"}`},
+	} {
+		body, _ := check(mutation.method, mutation.path, mutation.body, 422)
+		if !strings.Contains(body, `"code":"unknown_device_brand"`) {
+			t.Fatalf("unknown device brand: %s", body)
+		}
+	}
 	check("DELETE", path, "", 409)
 	check("DELETE", devicePath, "", 204)
-	check("DELETE", path, "", 409)
-	check("DELETE", otherPath, "", 204)
+	check("DELETE", path, "", 204)
+	check("GET", path, "", 404)
 	check("DELETE", otherPath, "", 404)
 	check("GET", otherPath, "", 404)
 	check("PATCH", otherPath, `{"name":"Missing"}`, 404)
 }
 
 func TestBrandMutationsNotifySSESubscribers(t *testing.T) {
-	repo := postgres.New(testdb.Open(t))
 	hub := event.NewHub(1, 8)
-	api := New(nil, hub, nil, slog.Default()).WithBrands(repo)
+	repo := postgres.New(testdb.Open(t))
+	api := New(device.NewService(repo, hub.Publish), hub, nil, slog.Default()).WithBrands(repo)
 	handler := api.Handler()
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -99,6 +111,7 @@ func TestBrandMutationsNotifySSESubscribers(t *testing.T) {
 		status             int
 	}{
 		{"POST", "/brands", `{"name":"Acme"}`, http.StatusConflict},
+		{"PATCH", path, `{"name":" Acme "}`, http.StatusOK},
 		{"PATCH", path, `{"name":"Renamed"}`, http.StatusOK},
 		{"DELETE", path, "", http.StatusNoContent},
 	} {
@@ -107,11 +120,42 @@ func TestBrandMutationsNotifySSESubscribers(t *testing.T) {
 			t.Fatalf("%s %s: %d %s", mutation.method, mutation.path, response.Code, response.Body)
 		}
 	}
-	for range 3 {
+	recreated := request(handler, "POST", "/brands", `{"name":"Renamed"}`, "application/json")
+	if recreated.Code != http.StatusCreated {
+		t.Fatalf("recreate brand: %d %s", recreated.Code, recreated.Body)
+	}
+	createdDevice := request(handler, "POST", "/devices",
+		`{"name":"Router","brand":"Renamed","state":"available"}`, "application/json")
+	if createdDevice.Code != http.StatusCreated {
+		t.Fatalf("create device: %d %s", createdDevice.Code, createdDevice.Body)
+	}
+	devicePath := createdDevice.Header().Get("Location")
+	if rec := request(handler, "PATCH", devicePath, `{"name":"Router v2"}`, "application/json"); rec.Code != http.StatusOK {
+		t.Fatalf("update device: %d %s", rec.Code, rec.Body)
+	}
+	if rec := request(handler, "PATCH", devicePath, `{"brand":"Missing"}`, "application/json"); rec.Code != 422 {
+		t.Fatalf("update with unknown brand: %d %s", rec.Code, rec.Body)
+	}
+	for range 4 {
 		for _, want := range []string{"event: brands.changed\n", "data: {}\n", "\n"} {
 			if line, err := reader.ReadString('\n'); err != nil || line != want {
 				t.Fatalf("brand event: got %q (%v), want %q", line, err, want)
 			}
+		}
+	}
+	// Verify the next queued event before closing the hub, which can discard queued frames.
+	hub.Publish(device.StateChange{
+		DeviceID:      "00000000-0000-4000-8000-000000000001",
+		PreviousState: device.Available,
+		NewState:      device.InUse,
+	})
+	for _, want := range []string{
+		"event: device.state.changed\n",
+		`data: {"deviceId":"00000000-0000-4000-8000-000000000001","previousState":"available","newState":"in-use"}` + "\n",
+		"\n",
+	} {
+		if line, err := reader.ReadString('\n'); err != nil || line != want {
+			t.Fatalf("event after brand mutations: got %q (%v), want %q", line, err, want)
 		}
 	}
 	hub.Close()

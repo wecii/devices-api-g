@@ -27,7 +27,7 @@ func request(handler http.Handler, method, path, body, contentType string) *http
 }
 
 func TestInvalidRequests(t *testing.T) {
-	handler := New(nil, nil, nil, slog.Default()).Handler()
+	handler := New(nil, nil, nil, slog.Default()).WithBrands(postgres.New(nil)).Handler()
 	path := "/devices/" + uuid.NewString()
 	for _, tc := range []struct {
 		method, path, body string
@@ -37,7 +37,7 @@ func TestInvalidRequests(t *testing.T) {
 		{"POST", "/devices", `{"name":"Router"}`, 400},
 		{"POST", "/devices", `{"id":"x","name":"Router","brand":"Acme","state":"available"}`, 400},
 		{"POST", "/devices", `{"name":`, 400},
-		{"POST", "/devices", `{} {}`, 400},
+		{"POST", "/devices", `{"name":"Router","brand":"Acme","state":"available"} {}`, 400},
 		{"POST", "/devices", `{}` + strings.Repeat(" ", 16<<10), 413},
 		{"PUT", path, `{"name":"Router"}`, 400},
 		{"PATCH", path, `{}`, 400},
@@ -49,7 +49,8 @@ func TestInvalidRequests(t *testing.T) {
 		{"GET", "/devices/wrong", "", 400},
 		{"GET", "/devices?state=bad", "", 400},
 		{"GET", "/devices?brand=", "", 400},
-		{"GET", "/devices?brand=a&brand=b", "", 400},
+		{"GET", "/devices?brand=a&brand=", "", 400},
+		{"GET", "/devices?state=available&state=unknown", "", 400},
 		{"GET", "/devices?unknown=1", "", 400},
 		{"GET", "/devices?brand=%00", "", 400},
 		{"GET", "/devices?limit=0", "", 400},
@@ -58,11 +59,30 @@ func TestInvalidRequests(t *testing.T) {
 		{"GET", "/devices?limit=1.5", "", 400},
 		{"GET", "/devices?limit=", "", 400},
 		{"GET", "/devices?limit=1&limit=2", "", 400},
-		{"GET", "/devices?offset=-1", "", 400},
-		{"GET", "/devices?offset=abc", "", 400},
-		{"GET", "/devices?offset=", "", 400},
-		{"GET", "/devices?offset=0&offset=1", "", 400},
-		{"GET", "/devices?offset=9223372036854775808", "", 400},
+		{"GET", "/devices?offset=0", "", 400},
+		{"GET", "/devices?q=", "", 400},
+		{"GET", "/devices?q=+", "", 400},
+		{"GET", "/devices?q=one&q=two", "", 400},
+		{"GET", "/devices?q=" + strings.Repeat("x", 256), "", 400},
+		{"PATCH", path, `{"state":"unknown"}`, 400},
+		{"PATCH", path, `{"name":"   "}`, 400},
+		{"PATCH", path, `{"brand":"bad\u0000brand"}`, 400},
+		{"POST", "/devices", `[]`, 400},
+		{"POST", "/devices", `{"name":"Router","brand":"Acme","state":"available"` + string([]byte{255}) + "}", 400},
+		{"GET", "/devices?q=%zz", "", 400},
+		{"GET", "/devices?q=%FF", "", 400},
+		{"GET", "/devices?cursor=", "", 400},
+		{"GET", "/devices?cursor=start&cursor=start", "", 400},
+		{"GET", "/devices?cursor=invalid", "", 400},
+		{"GET", "/brands/9223372036854775808", "", 400},
+		{"DELETE", "/brands/-1", "", 400},
+		{"PATCH", "/brands/1", `{"name":null}`, 400},
+		{"PUT", "/brands/1", `{"name":"Acme","id":1}`, 400},
+		{"POST", "/brands", `{"name":""}`, 400},
+		{"POST", "/brands", `{"name":"` + strings.Repeat("é", 256) + `"}`, 400},
+		{"POST", "/brands", `{"name":"Acme"}` + strings.Repeat(" ", 16<<10), 413},
+		{"DELETE", "/brands", "", 405},
+		{"POST", "/brands/1", "{}", 405},
 		{"GET", "/unknown", "", 404},
 		{"OPTIONS", path, "", 405},
 	} {
@@ -71,18 +91,36 @@ func TestInvalidRequests(t *testing.T) {
 			if rec.Code != tc.status || !json.Valid(rec.Body.Bytes()) {
 				t.Fatalf("got %d %s, want %d and JSON", rec.Code, rec.Body, tc.status)
 			}
+			var payload struct {
+				Error struct {
+					Code    string
+					Message string
+				}
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil ||
+				payload.Error.Code == "" || payload.Error.Message == "" {
+				t.Fatalf("expected structured error, got %s", rec.Body)
+			}
+			if tc.status == 400 && payload.Error.Code != "invalid_input" {
+				t.Fatalf("unexpected validation error: %s", rec.Body)
+			}
 			if tc.status == 405 && rec.Header().Get("Allow") == "" {
 				t.Fatal("missing Allow header")
 			}
 		})
 	}
-	if rec := request(handler, "POST", "/devices", "{}", "text/plain"); rec.Code != 415 {
-		t.Fatalf("got %d, want 415", rec.Code)
+	for _, path := range []string{"/devices", "/brands"} {
+		for _, mediaType := range []string{"", "text/plain", "application/json; ="} {
+			if rec := request(handler, "POST", path, "{}", mediaType); rec.Code != 415 {
+				t.Fatalf("POST %s with %q: got %d, want 415", path, mediaType, rec.Code)
+			}
+		}
 	}
 }
 
 func TestDeviceREST(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme", "acme", "Other")
 	handler := New(device.NewService(postgres.New(pool), nil), nil, nil, slog.Default()).Handler()
 	check := func(method, path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -100,12 +138,14 @@ func TestDeviceREST(t *testing.T) {
 		}
 		return d
 	}
-	if empty := check("GET", "/devices", "", 200).Body.String(); strings.TrimSpace(empty) != `{"items":[],"total":0,"limit":20,"offset":0}` {
+	if empty := check("GET", "/devices", "", 200).Body.String(); strings.TrimSpace(empty) != `{"items":[],"limit":20}` {
 		t.Fatalf("empty list = %s", empty)
 	}
 	check("POST", "/devices", `{"name":" ","brand":"Acme","state":"available"}`, 400)
 	check("POST", "/devices", `{"name":"Router","brand":"Acme","state":"invalid"}`, 400)
-	rec := check("POST", "/devices", `{"name":" Router ","brand":"Acme","state":"available"}`, 201)
+	const validCreate = `{"name":" Router ","brand":"Acme","state":"available"}`
+	maxBody := validCreate + strings.Repeat(" ", (16<<10)-len(validCreate))
+	rec := check("POST", "/devices", maxBody, 201)
 	created := read(rec)
 	if _, err := uuid.Parse(created.ID); err != nil || created.Name != "Router" || created.CreatedAt.IsZero() || !strings.Contains(rec.Body.String(), "Z\"") {
 		t.Fatalf("invalid creation response: %s", rec.Body)
@@ -138,7 +178,7 @@ func TestDeviceREST(t *testing.T) {
 		{"?brand=Acme&state=in-use", []string{created.ID}},
 	} {
 		rec := check("GET", "/devices"+tc.query, "", 200)
-		page := readPage(t, rec, int64(len(tc.want)), 20, 0)
+		page := readPage(t, rec, 20)
 		if len(page.Items) != len(tc.want) {
 			t.Fatalf("filter %q: got %d items, want %d", tc.query, len(page.Items), len(tc.want))
 		}
@@ -156,8 +196,12 @@ func TestDeviceREST(t *testing.T) {
 	check("PUT", path, `{"name":"Router","brand":"Acme","state":"available"}`, 404)
 	check("PATCH", path, `{"name":"Router"}`, 404)
 	check("DELETE", path, "", 404)
-	readPage(t, check("GET", "/devices?brand=Acme", "", 200), 0, 20, 0)
-	readPage(t, check("GET", "/devices", "", 200), 1, 20, 0)
+	if page := readPage(t, check("GET", "/devices?brand=Acme", "", 200), 20); len(page.Items) != 0 {
+		t.Fatalf("deleted device in filtered results: %+v", page)
+	}
+	if page := readPage(t, check("GET", "/devices", "", 200), 20); len(page.Items) != 1 {
+		t.Fatalf("unexpected remaining devices: %+v", page)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -172,12 +216,12 @@ func TestDeviceREST(t *testing.T) {
 	}
 }
 
-func readPage(t *testing.T, rec *httptest.ResponseRecorder, total int64, limit int, offset int64) devicePageResponse {
+func readPage(t *testing.T, rec *httptest.ResponseRecorder, limit int) devicePageResponse {
 	t.Helper()
 	var page devicePageResponse
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &page) != nil || page.Items == nil ||
-		page.Total != total || page.Limit != limit || page.Offset != offset {
-		t.Fatalf("GET page: %d %s, want total=%d limit=%d offset=%d", rec.Code, rec.Body, total, limit, offset)
+		page.Limit != limit {
+		t.Fatalf("GET page: %d %s, want limit=%d", rec.Code, rec.Body, limit)
 	}
 	return page
 }
@@ -204,21 +248,29 @@ func TestDevicePagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		query  string
-		total  int64
-		limit  int
-		offset int64
-		ids    []int
+		query string
+		limit int
+		ids   []int
 	}{
-		{"", 23, 20, 0, []int{1, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5}},
-		{"?offset=20", 23, 20, 20, []int{4, 3, 2}},
-		{"?limit=2&offset=1&brand=Acme&state=available", 21, 2, 1, []int{21, 20}},
-		{"?limit=1&offset=20&brand=Acme&state=available", 21, 1, 20, []int{2}},
-		{"?limit=100&offset=21&brand=Acme&state=available", 21, 100, 21, nil},
-		{"?offset=9223372036854775807", 23, 20, 9223372036854775807, nil},
+		{"", 20, []int{1, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5}},
+		{"?state=available&limit=2", 2, []int{1, 23}},
+		{"?brand=Acme&state=available&limit=2", 2, []int{1, 21}},
+		{"?brand=Other&brand=Acme&state=inactive&state=available&limit=2", 2, []int{1, 23}},
+		{"?brand=Other&brand=Missing&state=inactive&state=available", 20, []int{23}},
+		{"?brand=Other&brand=Other&state=inactive&state=in-use", 20, nil},
+		{"?limit=2", 2, []int{1, 23}},
+		{"?q=ROUTER+other", 20, []int{23}},
+		{"?q=Other", 20, []int{23}},
+		{"?q=router+missing", 20, nil},
+		{"?q=rout", 20, nil},
+		{"?q=router+acme&state=inactive", 20, []int{22}},
+		{"?q=router+acme&brand=Other", 20, nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
-			page := readPage(t, request(handler, "GET", "/devices"+tc.query, "", ""), tc.total, tc.limit, tc.offset)
+			page := readPage(t, request(handler, "GET", "/devices"+tc.query, "", ""), tc.limit)
+			if tc.query == "" && page.NextCursor == "" {
+				t.Fatal("default first page did not include a continuation cursor")
+			}
 			if len(page.Items) != len(tc.ids) {
 				t.Fatalf("got %d items, want %d", len(page.Items), len(tc.ids))
 			}
@@ -230,4 +282,71 @@ func TestDevicePagination(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("cursor pages with tied timestamps and inserts", func(t *testing.T) {
+		const acmeAvailable = "/devices?brand=Acme&state=available&q=router&limit=2&cursor="
+		readCursorPage := func(path string, wantIDs ...int) devicePageResponse {
+			t.Helper()
+			rec := request(handler, "GET", path, "", "")
+			var page devicePageResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != 200 || page.Limit != 2 {
+				t.Fatalf("cursor response: %d %s, error %v", rec.Code, rec.Body, err)
+			}
+			if strings.Contains(rec.Body.String(), `"total"`) || strings.Contains(rec.Body.String(), `"offset"`) {
+				t.Fatalf("unexpected count or offset in cursor response: %s", rec.Body)
+			}
+			if len(page.Items) != len(wantIDs) {
+				t.Fatalf("got %d items, want %d", len(page.Items), len(wantIDs))
+			}
+			for index, id := range wantIDs {
+				if want := fmt.Sprintf("00000000-0000-4000-8000-%012d", id); page.Items[index].ID != want {
+					t.Fatalf("item %d: got %s, want %s", index, page.Items[index].ID, want)
+				}
+			}
+			return page
+		}
+
+		first := readCursorPage(acmeAvailable+"start", 1, 21)
+		for _, path := range []string{
+			"/devices?cursor=" + first.NextCursor,
+			"/devices?brand=Other&state=available&q=router&cursor=" + first.NextCursor,
+			"/devices?brand=Acme&state=available&q=switch&cursor=" + first.NextCursor,
+			"/devices?cursor=invalid",
+			"/devices?cursor=",
+			"/devices?cursor=start&cursor=start",
+			"/devices?cursor=start&offset=0",
+		} {
+			if rec := request(handler, "GET", path, "", ""); rec.Code != 400 {
+				t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body)
+			}
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO devices (id, name, brand_id, state, created_at)
+			SELECT '00000000-0000-4000-8000-000000000025', 'Newer', id, 'available', '2026-01-03'
+			FROM brands WHERE name = 'Acme'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			UPDATE devices SET deleted_at = now() WHERE id = '00000000-0000-4000-8000-000000000021'`); err != nil {
+			t.Fatal(err)
+		}
+		cursor := first.NextCursor
+		for high := 20; high > 2; high -= 2 {
+			if cursor == "" {
+				t.Fatalf("cursor missing before device %d", high)
+			}
+			page := readCursorPage(acmeAvailable+cursor+"&brand=Acme", high, high-1)
+			cursor = page.NextCursor
+		}
+		if cursor == "" {
+			t.Fatal("cursor missing before last device")
+		}
+		if page := readCursorPage(acmeAvailable+cursor, 2); page.NextCursor != "" {
+			t.Fatalf("last page returned a cursor: %s", page.NextCursor)
+		}
+		if page := readCursorPage("/devices?limit=2&brand=Absent&cursor=start"); page.NextCursor != "" {
+			t.Fatalf("empty page returned a cursor: %s", page.NextCursor)
+		}
+	})
+
 }

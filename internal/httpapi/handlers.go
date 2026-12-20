@@ -18,11 +18,12 @@ import (
 )
 
 type API struct {
-	brands  BrandRepository
-	service *device.Service
-	hub     *event.Hub
-	ping    func(context.Context) error
-	logger  *slog.Logger
+	demoTable demoTableReader
+	brands    BrandRepository
+	service   *device.Service
+	hub       *event.Hub
+	ping      func(context.Context) error
+	logger    *slog.Logger
 }
 
 func New(service *device.Service, hub *event.Hub, ping func(context.Context) error, logger *slog.Logger) *API {
@@ -31,7 +32,7 @@ func New(service *device.Service, hub *event.Hub, ping func(context.Context) err
 
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
-	registerDemo(mux)
+	a.registerDemo(mux)
 	if a.brands != nil {
 		mux.HandleFunc("/brands", a.normal(a.brandCollection))
 		mux.HandleFunc("/brands/{id}", a.normal(a.brandItem))
@@ -152,20 +153,40 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 	}
 	for key, values := range query {
 		switch key {
-		case "brand", "state", "limit", "offset":
+		case "brand", "state":
+		case "limit", "cursor", "q":
+			if len(values) != 1 {
+				invalid("Limit, cursor and q can each appear only once.").write(w)
+				return
+			}
 		default:
-			invalid("Supported query parameters are brand, state, limit and offset.").write(w)
+			invalid("Supported query parameters are brand, state, q, limit and cursor.").write(w)
 			return
 		}
-		if len(values) != 1 || values[0] == "" || !utf8.ValidString(values[0]) || strings.ContainsRune(values[0], 0) {
-			invalid("Query parameters must have a single non-empty value.").write(w)
-			return
+		for _, value := range values {
+			if value == "" || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+				invalid("Query parameters must have non-empty values.").write(w)
+				return
+			}
 		}
 	}
-	options := device.ListOptions{Brand: query.Get("brand"), State: device.State(query.Get("state")), Limit: 20}
-	if options.State != "" && !options.State.Valid() {
-		invalid("Invalid state filter.").write(w)
+	options := device.ListOptions{
+		Brands: query["brand"],
+		States: make([]device.State, 0, len(query["state"])),
+		Search: strings.TrimSpace(query.Get("q")),
+		Limit:  20,
+	}
+	if query.Has("q") && (options.Search == "" || utf8.RuneCountInString(options.Search) > 255) {
+		invalid("Search must contain 1 to 255 characters.").write(w)
 		return
+	}
+	for _, value := range query["state"] {
+		state := device.State(value)
+		if !state.Valid() {
+			invalid("Invalid state filter.").write(w)
+			return
+		}
+		options.States = append(options.States, state)
 	}
 	if raw := query.Get("limit"); raw != "" {
 		limit, err := strconv.ParseUint(raw, 10, 63)
@@ -175,25 +196,32 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 		}
 		options.Limit = int(limit)
 	}
-	if raw := query.Get("offset"); raw != "" {
-		offset, err := strconv.ParseUint(raw, 10, 63)
-		if err != nil {
-			invalid("Offset must be a non-negative 64-bit integer.").write(w)
+	if raw := query.Get("cursor"); raw != "" && raw != "start" {
+		position, ok := decodeCursor(raw, options)
+		if !ok {
+			invalid("Invalid cursor or mismatched filters.").write(w)
 			return
 		}
-		options.Offset = int64(offset)
+		options.Before = position
 	}
 
-	page, err := a.service.List(r.Context(), options)
+	limit := options.Limit
+	options.Limit++ // Fetch one extra row to detect the next page.
+	devices, err := a.service.List(r.Context(), options)
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
-	items := make([]deviceResponse, 0, len(page.Items))
-	for _, d := range page.Items {
+	var nextCursor string
+	if len(devices) > limit {
+		devices = devices[:limit]
+		nextCursor = encodeCursor(options, devices[limit-1])
+	}
+	items := make([]deviceResponse, 0, len(devices))
+	for _, d := range devices {
 		items = append(items, response(d))
 	}
-	writeJSON(w, 200, devicePageResponse{Items: items, Total: page.Total, Limit: options.Limit, Offset: options.Offset})
+	writeJSON(w, http.StatusOK, devicePageResponse{Items: items, Limit: limit, NextCursor: nextCursor})
 }
 
 func (a *API) update(w http.ResponseWriter, r *http.Request) {

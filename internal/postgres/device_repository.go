@@ -32,7 +32,7 @@ func New(pool *pgxpool.Pool) *Repository {
 func (r *Repository) Create(ctx context.Context, d device.Device) (device.Device, error) {
 	var created device.Device
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		brandID, err := resolveBrand(ctx, tx, d.Brand)
+		brandID, err := lockActiveBrandID(ctx, tx, d.Brand)
 		if err != nil {
 			return err
 		}
@@ -46,67 +46,51 @@ func (r *Repository) Create(ctx context.Context, d device.Device) (device.Device
 	return created, nil
 }
 
-func resolveBrand(ctx context.Context, tx pgx.Tx, name string) (int64, error) {
-	for {
-		var id int64
-		// Keep the resolved name and row stable through the device write.
-		err := tx.QueryRow(ctx, "SELECT id FROM brands WHERE name = $1 FOR KEY SHARE", name).Scan(&id)
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return id, dbError(err)
-		}
-		err = tx.QueryRow(ctx, "INSERT INTO brands (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING id", name).Scan(&id)
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return id, dbError(err)
-		}
-		// A concurrent insert won. Resolve it in a fresh statement snapshot.
+func lockActiveBrandID(ctx context.Context, tx pgx.Tx, name string) (int64, error) {
+	var id int64
+	// Keep the active brand and its name stable through the device write.
+	const query = "SELECT id FROM brands WHERE name = $1 AND deleted_at IS NULL FOR SHARE"
+	err := tx.QueryRow(ctx, query, name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, device.ErrUnknownDeviceBrand
 	}
+	return id, dbError(err)
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (device.Device, error) {
 	return scan(r.pool.QueryRow(ctx, activeDeviceByID, id))
 }
 
-func (r *Repository) List(ctx context.Context, options device.ListOptions) (device.Page, error) {
+func (r *Repository) List(ctx context.Context, options device.ListOptions) ([]device.Device, error) {
 	conditions := []string{"d.deleted_at IS NULL"}
 	var args []any
-	if options.Brand != "" {
-		args = append(args, options.Brand)
-		conditions = append(conditions, "b.name = $1")
+	if len(options.Brands) > 0 {
+		args = append(args, options.Brands)
+		conditions = append(conditions, "b.deleted_at IS NULL", "b.name = ANY($1::text[])")
 	}
-	if options.State != "" {
-		args = append(args, options.State)
-		conditions = append(conditions, fmt.Sprintf("d.state = $%d", len(args)))
+	if len(options.States) > 0 {
+		args = append(args, options.States)
+		conditions = append(conditions, fmt.Sprintf("d.state = ANY($%d::text[]::device_state[])", len(args)))
 	}
-	from := devicesWithBrand + " WHERE " + strings.Join(conditions, " AND ")
-	page := device.Page{Items: []device.Device{}}
-
-	// Use one snapshot for the count and the page, even when the offset returns no rows.
-	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, "SELECT count(*)"+from, args...).Scan(&page.Total); err != nil {
-			return err
-		}
-		if options.Offset >= page.Total {
-			return nil
-		}
-		query := "SELECT " + columns + from + fmt.Sprintf(" ORDER BY d.created_at DESC, d.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
-		rows, err := tx.Query(ctx, query, append(args, options.Limit, options.Offset)...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			d, err := scan(rows)
-			if err != nil {
-				return err
-			}
-			page.Items = append(page.Items, d)
-		}
-		return rows.Err()
-	})
+	if options.Search != "" {
+		args = append(args, options.Search)
+		const document = "to_tsvector('simple', d.name || ' ' || b.name)"
+		conditions = append(conditions, fmt.Sprintf("%s @@ plainto_tsquery('simple', $%d)", document, len(args)))
+	}
+	if options.Before != nil {
+		boundary := fmt.Sprintf("(d.created_at, d.id) < ($%d, $%d)", len(args)+1, len(args)+2)
+		conditions = append(conditions, boundary)
+		args = append(args, options.Before.CreatedAt, options.Before.ID)
+	}
+	args = append(args, options.Limit)
+	query := "SELECT " + columns + devicesWithBrand + " WHERE " + strings.Join(conditions, " AND ") +
+		fmt.Sprintf(" ORDER BY d.created_at DESC, d.id DESC LIMIT $%d", len(args))
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
-		return device.Page{}, dbError(err)
+		return nil, dbError(err)
 	}
-	return page, nil
+	devices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (device.Device, error) { return scan(row) })
+	return devices, dbError(err)
 }
 
 func (r *Repository) Update(ctx context.Context, id string, change func(device.Device) (device.Device, error)) (device.Device, error) {
@@ -122,18 +106,13 @@ func (r *Repository) Update(ctx context.Context, id string, change func(device.D
 		}
 		var brandID *int64
 		if candidate.Brand != current.Brand {
-			id, err := resolveBrand(ctx, tx, candidate.Brand)
+			id, err := lockActiveBrandID(ctx, tx, candidate.Brand)
 			if err != nil {
 				return err
 			}
 			brandID = &id
-		} else if candidate.State == device.InUse && current.State != device.InUse {
-			// Serialize entering in-use with renaming the current brand.
-			if err := tx.QueryRow(ctx, "SELECT b.id"+devicesWithBrand+" WHERE d.id = $1 FOR KEY SHARE OF b", id).Scan(new(int64)); err != nil {
-				return dbError(err)
-			}
 		}
-		updated, err = scan(tx.QueryRow(ctx, "UPDATE devices SET name = $2, brand_id = COALESCE($3, brand_id), state = $4 WHERE id = $1 RETURNING "+mutationColumns,
+		updated, err = scan(tx.QueryRow(ctx, "UPDATE devices SET name = $2, brand_id = COALESCE($3, brand_id), state = $4, updated_at = statement_timestamp() WHERE id = $1 RETURNING "+mutationColumns,
 			id, candidate.Name, brandID, candidate.State))
 		return err
 	})
@@ -148,7 +127,7 @@ func (r *Repository) Delete(ctx context.Context, id string, check func(device.De
 		if err := check(current); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "UPDATE devices SET deleted_at = statement_timestamp() WHERE id = $1", id)
+		_, err := tx.Exec(ctx, "UPDATE devices SET deleted_at = statement_timestamp(), updated_at = statement_timestamp() WHERE id = $1", id)
 		return dbError(err)
 	})
 }
@@ -164,10 +143,16 @@ func (r *Repository) mutate(ctx context.Context, id string, change func(pgx.Tx, 
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}()
-	if err := tx.QueryRow(ctx, "SELECT 1 FROM devices WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id).Scan(new(int)); err != nil {
+	const lockDevice = "SELECT brand_id FROM devices WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE"
+	var brandID int64
+	if err := tx.QueryRow(ctx, lockDevice, id).Scan(&brandID); err != nil {
 		return dbError(err)
 	}
-	// A writer may have committed a new brand while we waited for the device lock.
+	if err := tx.QueryRow(ctx, "SELECT id FROM brands WHERE id = $1 FOR SHARE", brandID).Scan(&brandID); err != nil {
+		return dbError(err)
+	}
+	// The brand share lock also conflicts with renames that update a non-key column.
+	// Read after both locks so validation sees the latest committed brand name.
 	current, err := scan(tx.QueryRow(ctx, activeDeviceByID, id))
 	if err != nil {
 		return err

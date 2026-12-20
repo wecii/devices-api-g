@@ -12,7 +12,7 @@ type BrandRepository interface {
 	ListBrands(context.Context) ([]device.Brand, error)
 	CreateBrand(context.Context, string) (device.Brand, error)
 	GetBrand(context.Context, int64) (device.Brand, error)
-	UpdateBrand(context.Context, int64, string) (device.Brand, error)
+	UpdateBrand(context.Context, int64, string) (device.Brand, bool, error)
 	DeleteBrand(context.Context, int64) error
 }
 
@@ -63,6 +63,7 @@ func (a *API) brandItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var brand device.Brand
+	var changed bool
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		brand, err = a.brands.GetBrand(r.Context(), id)
@@ -72,15 +73,16 @@ func (a *API) brandItem(w http.ResponseWriter, r *http.Request) {
 			bad.write(w)
 			return
 		}
-		brand, err = a.brands.UpdateBrand(r.Context(), id, name)
+		brand, changed, err = a.brands.UpdateBrand(r.Context(), id, name)
 	case http.MethodDelete:
 		err = a.brands.DeleteBrand(r.Context(), id)
+		changed = err == nil
 	}
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if changed {
 		a.publishBrandsChanged()
 	}
 	if r.Method == http.MethodDelete {
@@ -101,7 +103,7 @@ func decodeBrandName(w http.ResponseWriter, r *http.Request) (string, *apiError)
 	if bad != nil {
 		return "", bad
 	}
-	name, err := device.NormalizeBrandName(values["name"])
+	name, err := device.NormalizeLabel(values["name"])
 	if err != nil {
 		return "", invalid("Name must contain 1 to 255 characters.")
 	}

@@ -16,6 +16,7 @@ import (
 
 func TestConcurrentMutations(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme", "Other")
 	repo := postgres.New(pool)
 	first, second := device.NewService(repo, nil), device.NewService(repo, nil)
 	name, brand, available, inUse := "Router", "Acme", device.Available, device.InUse
@@ -103,6 +104,7 @@ func TestConcurrentMutations(t *testing.T) {
 
 func TestUpdateReadsCommittedLockedRow(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme")
 	repo := postgres.New(pool)
 	service := device.NewService(repo, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -137,6 +139,7 @@ func TestUpdateReadsCommittedLockedRow(t *testing.T) {
 
 func TestSoftDeleteWaitsForLockedRow(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme")
 	service := device.NewService(postgres.New(pool), nil)
 	name, brand, available := "Router", "Acme", device.Available
 
@@ -188,7 +191,7 @@ func waitForRowLock(ctx context.Context, t *testing.T, pool *pgxpool.Pool, tx pg
 	// Observe the actual row-lock wait before releasing the first transaction.
 	for {
 		var waiting bool
-		err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE 'SELECT%FOR UPDATE')", tx.Conn().PgConn().PID()).Scan(&waiting)
+		err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID()).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,5 +214,93 @@ func rollbackTestTransaction(t *testing.T, tx pgx.Tx) {
 	defer cancel()
 	if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 		t.Errorf("roll back test transaction: %v", err)
+	}
+}
+
+func TestBrandAndDeviceTimestamps(t *testing.T) {
+	pool := testdb.Open(t)
+	repo := postgres.New(pool)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	brand, err := repo.CreateBrand(ctx, "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := repo.Create(ctx, device.Device{
+		ID: "00000000-0000-4000-8000-000000000001", Name: "Router",
+		Brand: brand.Name, State: device.Available,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readTimes := func(query string, id any) (time.Time, time.Time) {
+		t.Helper()
+		var createdAt, updatedAt time.Time
+		if err := pool.QueryRow(ctx, query, id).Scan(&createdAt, &updatedAt); err != nil {
+			t.Fatal(err)
+		}
+		return createdAt, updatedAt
+	}
+	const brandTimes = "SELECT created_at, updated_at FROM brands WHERE id = $1"
+	const deviceTimes = "SELECT created_at, updated_at FROM devices WHERE id = $1"
+	brandCreated, brandUpdated := readTimes(brandTimes, brand.ID)
+	deviceCreated, deviceUpdated := readTimes(deviceTimes, created.ID)
+	if brandCreated.IsZero() || !brandCreated.Equal(brandUpdated) ||
+		!deviceCreated.Equal(created.CreatedAt) || !deviceCreated.Equal(deviceUpdated) {
+		t.Fatalf("unexpected insert timestamps: brand %v/%v, device %v/%v",
+			brandCreated, brandUpdated, deviceCreated, deviceUpdated)
+	}
+
+	if _, changed, err := repo.UpdateBrand(ctx, brand.ID, brand.Name); err != nil || changed {
+		t.Fatalf("no-op brand update: changed=%v, err=%v", changed, err)
+	}
+	if _, updatedAt := readTimes(brandTimes, brand.ID); !updatedAt.Equal(brandUpdated) {
+		t.Fatalf("no-op brand update changed updated_at to %v", updatedAt)
+	}
+	if _, changed, err := repo.UpdateBrand(ctx, brand.ID, "Renamed"); err != nil || !changed {
+		t.Fatalf("brand rename: changed=%v, err=%v", changed, err)
+	}
+	if createdAt, updatedAt := readTimes(brandTimes, brand.ID); !createdAt.Equal(brandCreated) || !updatedAt.After(brandUpdated) {
+		t.Fatalf("unexpected timestamps after brand rename: %v/%v", createdAt, updatedAt)
+	}
+
+	if _, err := repo.Update(ctx, created.ID, func(current device.Device) (device.Device, error) {
+		return current, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, updatedAt := readTimes(deviceTimes, created.ID); !updatedAt.Equal(deviceUpdated) {
+		t.Fatalf("brand rename or no-op device update changed device updated_at to %v", updatedAt)
+	}
+	if _, err := repo.Update(ctx, created.ID, func(current device.Device) (device.Device, error) {
+		current.Name = "New router"
+		return current, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if createdAt, updatedAt := readTimes(deviceTimes, created.ID); !createdAt.Equal(deviceCreated) || !updatedAt.After(deviceUpdated) {
+		t.Fatalf("unexpected timestamps after device update: %v/%v", createdAt, updatedAt)
+	}
+
+	if err := repo.Delete(ctx, created.ID, func(device.Device) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	const deviceDeleteTimes = "SELECT deleted_at, updated_at FROM devices WHERE id = $1"
+	if deletedAt, updatedAt := readTimes(deviceDeleteTimes, created.ID); !deletedAt.Equal(updatedAt) {
+		t.Fatalf("device deletion timestamps differ: %v/%v", deletedAt, updatedAt)
+	}
+
+	freeBrand, err := repo.CreateBrand(ctx, "Unreferenced")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteBrand(ctx, freeBrand.ID); err != nil {
+		t.Fatal(err)
+	}
+	const brandDeleteTimes = "SELECT deleted_at, updated_at FROM brands WHERE id = $1"
+	if deletedAt, updatedAt := readTimes(brandDeleteTimes, freeBrand.ID); !deletedAt.Equal(updatedAt) {
+		t.Fatalf("brand deletion timestamps differ: %v/%v", deletedAt, updatedAt)
 	}
 }

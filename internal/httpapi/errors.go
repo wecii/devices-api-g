@@ -48,6 +48,8 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		(&apiError{409, "device_in_use", "Name and brand cannot be changed while the device is in use."}).write(w)
 	case errors.Is(err, device.ErrInUseDelete):
 		(&apiError{409, "device_in_use", "A device in use cannot be deleted."}).write(w)
+	case errors.Is(err, device.ErrUnknownDeviceBrand):
+		(&apiError{422, "unknown_device_brand", "Choose an existing brand from GET /brands."}).write(w)
 	case errors.Is(err, device.ErrBrandNotFound):
 		(&apiError{404, "brand_not_found", "Brand not found."}).write(w)
 	case errors.Is(err, device.ErrBrandExists):
@@ -55,7 +57,7 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, device.ErrBrandInUse):
 		(&apiError{409, "brand_in_use", "A brand referenced by an in-use device cannot be renamed."}).write(w)
 	case errors.Is(err, device.ErrBrandReferenced):
-		(&apiError{409, "brand_referenced", "A device still references this brand."}).write(w)
+		(&apiError{409, "brand_referenced", "An active device still references this brand."}).write(w)
 	default:
 		attributes := []any{"error_type", errorType(err), "request_id", r.Context().Value(requestIDKey{})}
 		var databaseError interface{ SQLState() string }

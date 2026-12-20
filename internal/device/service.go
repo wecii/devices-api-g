@@ -13,7 +13,7 @@ import (
 type Repository interface {
 	Create(context.Context, Device) (Device, error)
 	Get(context.Context, string) (Device, error)
-	List(context.Context, ListOptions) (Page, error)
+	List(context.Context, ListOptions) ([]Device, error)
 	Update(context.Context, string, func(Device) (Device, error)) (Device, error)
 	Delete(context.Context, string, func(Device) error) error
 }
@@ -59,7 +59,7 @@ func (s *Service) Get(ctx context.Context, id string) (Device, error) {
 	return s.repo.Get(ctx, id)
 }
 
-func (s *Service) List(ctx context.Context, options ListOptions) (Page, error) {
+func (s *Service) List(ctx context.Context, options ListOptions) ([]Device, error) {
 	return s.repo.List(ctx, options)
 }
 

@@ -1,5 +1,11 @@
 const byId = id => document.getElementById(id);
 const editor = byId("editor");
+const brandForm = byId("brand-form");
+const brandSelect = brandForm.elements.brandId;
+const brandName = brandForm.elements.name;
+const brandSave = byId("brand-save");
+const brandDelete = byId("brand-delete");
+const brandActionStatus = byId("brand-action-feedback");
 const lookup = byId("lookup");
 const filters = byId("filters");
 const rows = byId("devices");
@@ -10,11 +16,13 @@ const fields = ["name", "brand", "state"];
 let selected = null;
 let busy = false;
 let stream = null;
+let streamDeviceId = null;
 const pageLimit = byId("page-limit");
 const previousPage = byId("previous-page");
 const nextPage = byId("next-page");
 let activeFilters = new URLSearchParams();
-let offset = 0;
+let pageCursors = ["start"];
+let nextCursor;
 let listVersion = 0;
 let brandVersion = 0;
 let brandCatalog = new Map();
@@ -78,7 +86,7 @@ function logRequest(method, path, body, response, payload) {
   prependEntry(activity, details, 30);
 }
 
-async function request(method, path, body) {
+async function request(method, path, body, onResponse) {
   let response;
   let payload = null;
   try {
@@ -88,6 +96,7 @@ async function request(method, path, body) {
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
+    onResponse?.(response);
     const text = await response.text();
     if (text) {
       try {
@@ -104,7 +113,10 @@ async function request(method, path, body) {
   logRequest(method, path, body, response, payload);
   if (!response.ok) {
     const message = payload?.error?.message || response.statusText || "Request failed";
-    throw new Error(`${response.status} · ${message}`);
+    const error = new Error(`${response.status} · ${message}`);
+    error.code = payload?.error?.code;
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
@@ -129,31 +141,47 @@ async function loadBrands() {
   brandCatalog = new Map(brands.map(({ id, name }) => [name, id]));
   const namesById = new Map(brands.map(({ id, name }) => [id, name]));
   const currentName = name => brandCatalog.has(name) ? name : namesById.get(previousCatalog.get(name));
-  for (const [select, placeholder] of [
-    [filters.elements.brand, "All brands"],
-    [editor.elements.brand, brands.length ? "Select a brand" : "No brands available"]
-  ]) {
-    const current = select.value;
-    const empty = node("option", placeholder);
-    empty.value = "";
-    const options = brands.map(({ name }) => {
-      const option = node("option", name);
-      option.value = name;
-      return option;
-    });
-    select.replaceChildren(empty, ...options);
-    if (select === editor.elements.brand) {
-      selectEditorBrand(current);
-    } else {
-      select.value = currentName(current) ?? "";
-    }
+  const filterSelect = filters.elements.brand;
+  const editorSelect = editor.elements.brand;
+  const selectedBrandId = brandSelect.value;
+  const previousBrandName = brandSelect.selectedOptions[0]?.textContent;
+  brandSelect.replaceChildren(node("option", "New brand"), ...brands.map(({ id, name }) => {
+    const option = node("option", name);
+    option.value = id;
+    return option;
+  }));
+  brandSelect.options[0].value = "";
+  brandSelect.value = namesById.has(Number(selectedBrandId)) ? selectedBrandId : "";
+  if (selectedBrandId && (!brandSelect.value || brandName.value === previousBrandName)) {
+    brandName.value = namesById.get(Number(brandSelect.value)) ?? "";
   }
-  const filteredBrand = activeFilters.get("brand");
-  const renamedFilter = currentName(filteredBrand);
-  if (filteredBrand && filteredBrand !== renamedFilter) {
-    if (renamedFilter) activeFilters.set("brand", renamedFilter);
-    else activeFilters.delete("brand");
-    offset = 0;
+  updateBrandButtons();
+
+  const pendingBrands = new Set(Array.from(filterSelect.selectedOptions, option => currentName(option.value)));
+  const editorBrand = editorSelect.value;
+  const brandOption = ({ name }) => {
+    const option = node("option", name);
+    option.value = name;
+    return option;
+  };
+  filterSelect.replaceChildren(...brands.map(brand => {
+    const option = brandOption(brand);
+    option.selected = pendingBrands.has(brand.name);
+    return option;
+  }));
+  const placeholder = node("option", brands.length ? "Select a brand" : "No brands available");
+  placeholder.value = "";
+  editorSelect.replaceChildren(placeholder, ...brands.map(brandOption));
+  selectEditorBrand(editorBrand);
+
+  const filteredBrands = activeFilters.getAll("brand");
+  const currentBrands = filteredBrands.map(currentName);
+  if (currentBrands.some((name, index) => name !== filteredBrands[index])) {
+    activeFilters.delete("brand");
+    for (const name of new Set(currentBrands.filter(Boolean))) {
+      activeFilters.append("brand", name);
+    }
+    pageCursors = ["start"];
   }
 }
 
@@ -241,30 +269,31 @@ async function loadList() {
   const version = ++listVersion;
   const query = new URLSearchParams(activeFilters);
   const limit = Number(pageLimit.value);
-  if (limit !== 20) query.set("limit", String(limit));
-  if (offset !== 0) query.set("offset", String(offset));
+  query.set("limit", String(limit));
+  query.set("cursor", pageCursors.at(-1));
   const message = byId("inventory-message");
   previousPage.disabled = true;
   nextPage.disabled = true;
   try {
     const page = await request("GET", "/devices" + (query.size ? "?" + query : ""));
     if (version !== listVersion) return;
-    if (page.offset > 0 && page.offset >= page.total) {
-      offset = page.total === 0 ? 0 : Math.floor((page.total - 1) / limit) * limit;
+    if (pageCursors.length > 1 && page.items.length === 0) {
+      pageCursors.pop();
       return loadList();
     }
+    nextCursor = page.nextCursor;
     renderRows(page.items);
-    byId("device-count").textContent = page.total;
     message.textContent = activeFilters.size ? "No devices match these filters." : "No devices yet. Create your first device.";
     message.hidden = page.items.length > 0;
-    const end = page.offset + page.items.length;
-    byId("page-range").textContent = page.total ? `${page.offset + 1}–${end} of ${page.total}` : "0 results";
-    previousPage.disabled = page.offset === 0;
-    nextPage.disabled = end >= page.total;
+    byId("page-range").textContent = page.items.length
+      ? `Page ${pageCursors.length} · ${page.items.length} shown`
+      : "0 results";
+    previousPage.disabled = pageCursors.length === 1;
+    nextPage.disabled = !nextCursor;
   } catch (error) {
     if (version !== listVersion) return;
     rows.replaceChildren();
-    byId("device-count").textContent = "—";
+    previousPage.disabled = pageCursors.length === 1;
     byId("page-range").textContent = "";
     message.textContent = error.message;
     message.hidden = false;
@@ -363,7 +392,17 @@ function addEvent(change) {
   prependEntry(events, entry, 40);
 }
 
-function connect(refreshOnOpen = true) {
+function connect(deviceId = null, refreshOnOpen = true) {
+  stream?.close();
+  clearTimeout(refreshTimer);
+  if (streamDeviceId !== deviceId) {
+    events.replaceChildren();
+    byId("events-empty").hidden = false;
+  }
+  streamDeviceId = deviceId;
+  byId("stream-scope").textContent = deviceId ?? "All devices";
+  byId("stream-all").hidden = deviceId === null;
+
   const source = new EventSource("/devices/events");
   stream = source;
   signal("stream-status", "Connecting", "idle");
@@ -386,7 +425,8 @@ function connect(refreshOnOpen = true) {
   });
   source.addEventListener("device.state.changed", event => {
     if (stream !== source) return;
-    addEvent(JSON.parse(event.data));
+    const change = JSON.parse(event.data);
+    if (deviceId === null || change.deviceId === deviceId) addEvent(change);
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => refreshInventory(true), 150);
   });
@@ -401,27 +441,30 @@ filters.addEventListener("submit", event => {
   event.preventDefault();
   const query = new URLSearchParams();
   for (const [key, value] of new FormData(filters)) {
-    if (value) query.set(key, value);
+    const filter = key === "q" ? value.trim() : value;
+    if (filter) query.append(key, filter);
   }
   activeFilters = query;
-  offset = 0;
+  pageCursors = ["start"];
   loadList();
 });
 filters.addEventListener("reset", () => {
   activeFilters = new URLSearchParams();
-  offset = 0;
+  pageCursors = ["start"];
   loadList();
 });
 pageLimit.addEventListener("change", () => {
-  offset = 0;
+  pageCursors = ["start"];
   loadList();
 });
 previousPage.addEventListener("click", () => {
-  offset = Math.max(0, offset - Number(pageLimit.value));
+  if (pageCursors.length === 1) return;
+  pageCursors.pop();
   loadList();
 });
 nextPage.addEventListener("click", () => {
-  offset += Number(pageLimit.value);
+  if (!nextCursor) return;
+  pageCursors.push(nextCursor);
   loadList();
 });
 lookup.addEventListener("submit", event => {
@@ -469,10 +512,65 @@ byId("new-device").addEventListener("click", async () => {
     await loadBrands();
     showEditor(null, true);
     if (editor.elements.brand.options.length === 1) {
-      feedback("Choose Load test data or create a brand through the API, then refresh.");
+      feedback("Create a brand or load test data to add a device.");
     }
   });
   editor.elements.name.focus();
+});
+function updateBrandButtons() {
+  brandSave.textContent = brandSelect.value ? "Save brand" : "Create brand";
+  brandDelete.hidden = !brandSelect.value;
+}
+
+async function brandAction(action) {
+  if (brandSave.disabled) return;
+  const controls = Array.from(brandForm.elements);
+  brandActionStatus.hidden = true;
+  for (const control of controls) control.disabled = true;
+  try {
+    brandActionStatus.textContent = await action();
+    brandActionStatus.dataset.tone = "ok";
+  } catch (error) {
+    brandActionStatus.textContent = error.message;
+    brandActionStatus.dataset.tone = "bad";
+  } finally {
+    brandActionStatus.hidden = false;
+    for (const control of controls) control.disabled = false;
+  }
+}
+
+brandSelect.addEventListener("change", () => {
+  brandName.value = brandSelect.value ? brandSelect.selectedOptions[0].textContent : "";
+  brandActionStatus.hidden = true;
+  updateBrandButtons();
+});
+brandForm.addEventListener("submit", event => {
+  event.preventDefault();
+  brandAction(async () => {
+    const id = brandSelect.value;
+    const body = { name: brandName.value };
+    if (id) {
+      const brand = await request("PATCH", `/brands/${id}`, body);
+      brandName.value = brand.name;
+      await refreshInventory(true);
+      return `Brand “${brand.name}” updated.`;
+    }
+    const brand = await request("POST", "/brands", body);
+    brandForm.reset();
+    await loadBrands();
+    return `Brand “${brand.name}” created.`;
+  });
+});
+brandDelete.addEventListener("click", () => {
+  const id = brandSelect.value;
+  if (!id) return;
+  const name = brandSelect.selectedOptions[0].textContent;
+  if (!window.confirm(`Delete brand “${name}”?`)) return;
+  brandAction(async () => {
+    await request("DELETE", `/brands/${id}`);
+    await refreshInventory(true);
+    return `Brand “${name}” deleted.`;
+  });
 });
 byId("load-test-data").addEventListener("click", () => deviceAction(async () => {
   const brands = ["Acme", "Contoso", "Fabrikam", "Northwind"];
@@ -481,6 +579,13 @@ byId("load-test-data").addEventListener("click", () => deviceAction(async () => 
   let created = 0;
   feedback("Loading test data…");
   try {
+    for (const brand of brands) {
+      try {
+        await request("POST", "/brands", { name: brand });
+      } catch (error) {
+        if (error.code !== "brand_already_exists") throw error;
+      }
+    }
     for (const brand of brands) {
       for (const [index, name] of names.entries()) {
         await request("POST", "/devices", {
@@ -495,10 +600,110 @@ byId("load-test-data").addEventListener("click", () => deviceAction(async () => 
   } catch (error) {
     throw new Error(`Created ${created} of 20 devices. ${error.message}`);
   } finally {
-    offset = 0;
+    pageCursors = ["start"];
     await refreshInventory();
   }
 }));
+async function observeConcurrencyRequest(results, label, method, path, body) {
+  const start = performance.now();
+  let status;
+  let value;
+  let error;
+  try {
+    value = await request(method, path, body, response => { status = response.status; });
+  } catch (reason) {
+    error = reason;
+  }
+
+  const elapsed = (performance.now() - start).toFixed(1);
+  const entry = node("li", undefined, "concurrency-result");
+  const code = node("span", status === undefined ? "No response" : String(status), "status-code");
+  code.dataset.tone = error ? "bad" : "ok";
+  entry.append(node("strong", label), code, node("span", `${elapsed} ms`));
+  const detail = error
+    ? error.message.replace(/^\d{3} · /, "")
+    : [value?.name, value?.state, value?.brand, value?.id].filter(Boolean).join(" · ");
+  if (detail) entry.append(node("p", detail));
+  results.append(entry);
+  return { status, value, error };
+}
+
+async function testBrandDeleteRace(brand, observe) {
+  const brandPath = `/brands/${brand.id}`;
+  const [creation, deletion] = await Promise.all([
+    observe("POST device", "POST", "/devices", { name: "Concurrency test device", brand: brand.name, state: "available" }),
+    observe("DELETE brand", "DELETE", brandPath)
+  ]);
+  const finalBrand = await observe("GET final brand", "GET", brandPath);
+  if (creation.status === 201 && creation.value?.id) {
+    const finalDevice = await observe("GET final device", "GET", devicePath(creation.value.id));
+    return deletion.status === 409 && deletion.error?.code === "brand_referenced" &&
+      finalBrand.status === 200 && finalBrand.value?.id === brand.id &&
+      finalDevice.status === 200 && finalDevice.value?.brand === brand.name;
+  }
+  return deletion.status === 204 && creation.status === 422 &&
+    creation.error?.code === "unknown_device_brand" && finalBrand.status === 404;
+}
+
+const concurrencyForm = byId("concurrency-form");
+concurrencyForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = concurrencyForm.querySelector("button");
+  if (button.disabled) return;
+  button.disabled = true;
+
+  const status = byId("concurrency-status");
+  const results = byId("concurrency-results");
+  const scenario = concurrencyForm.elements.scenario.value;
+  const observe = (label, method, path, body) => observeConcurrencyRequest(results, label, method, path, body);
+  status.hidden = false;
+  status.dataset.tone = "ok";
+  status.textContent = "Creating test records…";
+  results.replaceChildren();
+
+  try {
+    const brandResult = await observe("POST test brand", "POST", "/brands", { name: `Concurrency ${crypto.randomUUID()}` });
+    if (brandResult.error) throw brandResult.error;
+    const brand = brandResult.value;
+
+    let passed;
+    if (scenario === "brand-delete") {
+      status.textContent = "Sending concurrent requests…";
+      passed = await testBrandDeleteRace(brand, observe);
+    } else {
+      const fixture = await observe("POST test device", "POST", "/devices", {
+        name: "Concurrency test device",
+        brand: brand.name,
+        state: "available"
+      });
+      if (fixture.error) throw fixture.error;
+      const path = devicePath(fixture.value.id);
+      status.textContent = "Sending concurrent requests…";
+
+      const rename = scenario === "merge";
+      const [stateResult, otherResult] = await Promise.all([
+        observe("PATCH state", "PATCH", path, { state: rename ? "inactive" : "in-use" }),
+        rename
+          ? observe("PATCH name", "PATCH", path, { name: "Concurrency renamed" })
+          : observe("DELETE device", "DELETE", path)
+      ]);
+      const final = await observe("GET final device", "GET", path);
+      const merged = stateResult.status === 200 && otherResult.status === 200 &&
+        final.value?.name === "Concurrency renamed" && final.value.state === "inactive";
+      const stateWon = stateResult.status === 200 && otherResult.status === 409 && final.value?.state === "in-use";
+      const deleteWon = stateResult.status === 404 && otherResult.status === 204 && final.status === 404;
+      passed = rename ? merged : stateWon || deleteWon;
+    }
+    status.textContent = passed ? "Passed · final state matches a valid request order." : "Failed · unexpected result.";
+    status.dataset.tone = passed ? "ok" : "bad";
+  } catch (error) {
+    status.textContent = error.message;
+    status.dataset.tone = "bad";
+  } finally {
+    button.disabled = false;
+    await refreshInventory();
+  }
+});
 byId("cancel").addEventListener("click", () => {
   feedback();
   showEditor();
@@ -506,9 +711,13 @@ byId("cancel").addEventListener("click", () => {
 byId("check-health").addEventListener("click", checkHealth);
 byId("refresh").addEventListener("click", () => refreshInventory(true));
 byId("clear-activity").addEventListener("click", () => clearFeed(activity, "Requests and responses appear here."));
+byId("device-stream-connect").addEventListener("click", () => {
+  if (selected && (!stream || selected.id !== streamDeviceId)) connect(selected.id);
+});
+byId("stream-all").addEventListener("click", () => connect());
 byId("stream-toggle").addEventListener("click", () => {
   if (!stream) {
-    connect();
+    connect(streamDeviceId);
   } else {
     stream.close();
     stream = null;
@@ -520,4 +729,4 @@ byId("stream-toggle").addEventListener("click", () => {
 
 refreshInventory();
 checkHealth();
-connect(false);
+connect(null, false);

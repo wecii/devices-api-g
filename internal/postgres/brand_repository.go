@@ -11,7 +11,7 @@ import (
 )
 
 func (r *Repository) ListBrands(ctx context.Context) ([]device.Brand, error) {
-	rows, err := r.pool.Query(ctx, "SELECT id, name FROM brands ORDER BY name")
+	rows, err := r.pool.Query(ctx, "SELECT id, name FROM brands WHERE deleted_at IS NULL ORDER BY name")
 	if err != nil {
 		return nil, brandError(err)
 	}
@@ -23,14 +23,18 @@ func (r *Repository) CreateBrand(ctx context.Context, name string) (device.Brand
 	return scanBrand(r.pool.QueryRow(ctx, "INSERT INTO brands (name) VALUES ($1) RETURNING id, name", name))
 }
 
+const activeBrandByID = "SELECT id, name FROM brands WHERE id = $1 AND deleted_at IS NULL"
+
 func (r *Repository) GetBrand(ctx context.Context, id int64) (device.Brand, error) {
-	return scanBrand(r.pool.QueryRow(ctx, "SELECT id, name FROM brands WHERE id = $1", id))
+	return scanBrand(r.pool.QueryRow(ctx, activeBrandByID, id))
 }
 
-func (r *Repository) UpdateBrand(ctx context.Context, id int64, name string) (device.Brand, error) {
+func (r *Repository) UpdateBrand(ctx context.Context, id int64, name string) (device.Brand, bool, error) {
 	var updated device.Brand
+	var changed bool
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, "SELECT 1 FROM brands WHERE id = $1 FOR UPDATE", id).Scan(new(int)); err != nil {
+		current, err := scanBrand(tx.QueryRow(ctx, activeBrandByID+" FOR UPDATE", id))
+		if err != nil {
 			return err
 		}
 		// Read after acquiring the lock so device writes that held it are visible.
@@ -41,25 +45,39 @@ func (r *Repository) UpdateBrand(ctx context.Context, id int64, name string) (de
 		if inUse {
 			return device.ErrBrandInUse
 		}
-		var err error
-		updated, err = scanBrand(tx.QueryRow(ctx, "UPDATE brands SET name = $2 WHERE id = $1 RETURNING id, name", id, name))
+		if current.Name == name {
+			updated = current
+			return nil
+		}
+		updated, err = scanBrand(tx.QueryRow(ctx, "UPDATE brands SET name = $2, updated_at = statement_timestamp() WHERE id = $1 RETURNING id, name", id, name))
+		changed = err == nil
 		return err
 	})
 	if err != nil {
-		return device.Brand{}, brandError(err)
+		return device.Brand{}, false, brandError(err)
 	}
-	return updated, nil
+	return updated, changed, nil
 }
 
 func (r *Repository) DeleteBrand(ctx context.Context, id int64) error {
-	result, err := r.pool.Exec(ctx, "DELETE FROM brands WHERE id = $1", id)
-	if err != nil {
-		return brandError(err)
-	}
-	if result.RowsAffected() == 0 {
-		return device.ErrBrandNotFound
-	}
-	return nil
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := scanBrand(tx.QueryRow(ctx, activeBrandByID+" FOR UPDATE", id)); err != nil {
+			return err
+		}
+
+		// Device writes take a conflicting brand lock before adding a reference.
+		var referenced bool
+		const hasDevices = "SELECT EXISTS (SELECT 1 FROM devices WHERE brand_id = $1 AND deleted_at IS NULL)"
+		if err := tx.QueryRow(ctx, hasDevices, id).Scan(&referenced); err != nil {
+			return err
+		}
+		if referenced {
+			return device.ErrBrandReferenced
+		}
+		_, err := tx.Exec(ctx, "UPDATE brands SET deleted_at = statement_timestamp(), updated_at = statement_timestamp() WHERE id = $1", id)
+		return err
+	})
+	return brandError(err)
 }
 
 func scanBrand(row pgx.Row) (device.Brand, error) {

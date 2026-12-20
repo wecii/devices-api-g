@@ -24,10 +24,9 @@ type deviceResponse struct {
 }
 
 type devicePageResponse struct {
-	Items  []deviceResponse `json:"items"`
-	Total  int64            `json:"total"`
-	Limit  int              `json:"limit"`
-	Offset int64            `json:"offset"`
+	Items      []deviceResponse `json:"items"`
+	Limit      int              `json:"limit"`
+	NextCursor string           `json:"nextCursor,omitempty"`
 }
 
 func response(d device.Device) deviceResponse {
@@ -40,21 +39,32 @@ func decodeChanges(w http.ResponseWriter, r *http.Request, full bool) (device.Ch
 	if bad != nil {
 		return changes, bad
 	}
-	if value, ok := values["name"]; ok {
-		changes.Name = &value
-	}
-	if value, ok := values["brand"]; ok {
-		changes.Brand = &value
-	}
-	if value, ok := values["state"]; ok {
-		state := device.State(value)
-		changes.State = &state
-	}
 	if full && len(values) != 3 {
 		return changes, invalid("Name, brand and state are required.")
 	}
 	if len(values) == 0 {
 		return changes, invalid("At least one mutable field is required.")
+	}
+	if value, ok := values["name"]; ok {
+		name, err := device.NormalizeLabel(value)
+		if err != nil {
+			return changes, invalid("Name must contain 1 to 255 characters.")
+		}
+		changes.Name = &name
+	}
+	if value, ok := values["brand"]; ok {
+		brand, err := device.NormalizeLabel(value)
+		if err != nil {
+			return changes, invalid("Brand must contain 1 to 255 characters.")
+		}
+		changes.Brand = &brand
+	}
+	if value, ok := values["state"]; ok {
+		state := device.State(value)
+		if !state.Valid() {
+			return changes, invalid("State must be available, in-use or inactive.")
+		}
+		changes.State = &state
 	}
 	return changes, nil
 }

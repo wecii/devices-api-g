@@ -43,15 +43,16 @@ type Changes struct {
 }
 
 type ListOptions struct {
-	Brand  string
-	State  State
+	Brands []string
+	States []State
+	Search string
 	Limit  int
-	Offset int64
+	Before *ListPosition
 }
 
-type Page struct {
-	Items []Device
-	Total int64
+type ListPosition struct {
+	CreatedAt time.Time
+	ID        string
 }
 
 func (c Changes) apply(current Device) (Device, error) {
@@ -82,4 +83,12 @@ func (c Changes) apply(current Device) (Device, error) {
 
 func validLabel(value string) bool {
 	return value != "" && utf8.ValidString(value) && !strings.ContainsRune(value, 0) && utf8.RuneCountInString(value) <= 255
+}
+
+func NormalizeLabel(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !validLabel(name) {
+		return "", fmt.Errorf("%w: name must contain 1 to 255 characters", ErrInvalid)
+	}
+	return name, nil
 }

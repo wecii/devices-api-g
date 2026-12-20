@@ -13,6 +13,7 @@ import (
 
 func TestConcurrentCreatesShareBrand(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme")
 	repo := postgres.New(pool)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -37,8 +38,9 @@ func TestConcurrentCreatesShareBrand(t *testing.T) {
 	}
 }
 
-func TestFailedDeviceWritesRollBackBrandChanges(t *testing.T) {
+func TestDeviceWritesRejectUnknownBrand(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme")
 	repo := postgres.New(pool)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -46,21 +48,17 @@ func TestFailedDeviceWritesRollBackBrandChanges(t *testing.T) {
 	if _, err := repo.Create(ctx, d); err != nil {
 		t.Fatal(err)
 	}
-	d.Brand = "Other"
-	if _, err := repo.Create(ctx, d); err == nil {
-		t.Fatal("duplicate device ID succeeded")
-	}
 	d.ID = "00000000-0000-0000-0000-000000000002"
-	d.Brand = ""
-	if _, err := repo.Create(ctx, d); err == nil {
-		t.Fatal("empty brand succeeded")
+	d.Brand = "Other"
+	if _, err := repo.Create(ctx, d); !errors.Is(err, device.ErrUnknownDeviceBrand) {
+		t.Fatalf("create with unknown brand: %v", err)
 	}
 	const originalID = "00000000-0000-0000-0000-000000000001"
 	if _, err := repo.Update(ctx, originalID, func(current device.Device) (device.Device, error) {
-		current.Brand = ""
+		current.Brand = "Other"
 		return current, nil
-	}); err == nil {
-		t.Fatal("update to empty brand succeeded")
+	}); !errors.Is(err, device.ErrUnknownDeviceBrand) {
+		t.Fatalf("update with unknown brand: %v", err)
 	}
 	var count int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM brands").Scan(&count); err != nil || count != 1 {
@@ -73,7 +71,8 @@ func TestFailedDeviceWritesRollBackBrandChanges(t *testing.T) {
 }
 
 func TestBrandRepository(t *testing.T) {
-	repo := postgres.New(testdb.Open(t))
+	pool := testdb.Open(t)
+	repo := postgres.New(pool)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	first, err := repo.CreateBrand(ctx, "Zeta")
@@ -91,8 +90,8 @@ func TestBrandRepository(t *testing.T) {
 	if err != nil || len(brands) != 2 || brands[0] != second || brands[1] != first {
 		t.Fatalf("brands = %+v, error = %v", brands, err)
 	}
-	updated, err := repo.UpdateBrand(ctx, first.ID, "Beta")
-	if err != nil || updated.ID != first.ID || updated.Name != "Beta" {
+	updated, changed, err := repo.UpdateBrand(ctx, first.ID, "Beta")
+	if err != nil || !changed || updated.ID != first.ID || updated.Name != "Beta" {
 		t.Fatalf("updated brand = %+v, error = %v", updated, err)
 	}
 	got, err := repo.GetBrand(ctx, first.ID)
@@ -115,6 +114,19 @@ func TestBrandRepository(t *testing.T) {
 	}
 	if _, err := repo.GetBrand(ctx, second.ID); !errors.Is(err, device.ErrBrandNotFound) {
 		t.Fatalf("get missing brand: %v", err)
+	}
+	var retained bool
+	err = pool.QueryRow(ctx, "SELECT deleted_at IS NOT NULL FROM brands WHERE id = $1", second.ID).Scan(&retained)
+	if err != nil || !retained {
+		t.Fatalf("retained deleted brand = %v, error = %v", retained, err)
+	}
+	brands, err = repo.ListBrands(ctx)
+	if err != nil || len(brands) != 1 || brands[0] != updated {
+		t.Fatalf("active brands after deletion = %+v, error = %v", brands, err)
+	}
+	replacement, err := repo.CreateBrand(ctx, second.Name)
+	if err != nil || replacement.ID == second.ID {
+		t.Fatalf("reused name: brand = %+v, error = %v", replacement, err)
 	}
 }
 
@@ -150,7 +162,7 @@ func TestBrandRenameChecksStateAfterLockWait(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := repo.UpdateBrand(ctx, brand.ID, "Renamed")
+		_, _, err := repo.UpdateBrand(ctx, brand.ID, "Renamed")
 		result <- err
 	}()
 	waitForRowLock(ctx, t, pool, tx, result)
@@ -159,5 +171,153 @@ func TestBrandRenameChecksStateAfterLockWait(t *testing.T) {
 	}
 	if err := <-result; !errors.Is(err, device.ErrBrandInUse) {
 		t.Fatalf("rename returned %v, want %v", err, device.ErrBrandInUse)
+	}
+}
+
+func TestDeviceUpdateRejectsOldBrandNameAfterRename(t *testing.T) {
+	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme")
+	repo := postgres.New(pool)
+	service := device.NewService(repo, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	name, brand, available := "Router", "Acme", device.Available
+	d, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackTestTransaction(t, tx)
+	if _, err := tx.Exec(ctx, "UPDATE brands SET name = 'Beta' WHERE name = $1", brand); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+	inUse := device.InUse
+	go func() {
+		_, err := service.Update(ctx, d.ID, device.Changes{Brand: &brand, State: &inUse})
+		result <- err
+	}()
+	waitForRowLock(ctx, t, pool, tx, result)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, device.ErrUnknownDeviceBrand) {
+		t.Fatalf("update with old brand name: %v", err)
+	}
+	persisted, err := repo.Get(ctx, d.ID)
+	if err != nil || persisted.Brand != "Beta" || persisted.State != available {
+		t.Fatalf("persisted device = %+v, error = %v", persisted, err)
+	}
+}
+
+func TestBrandDeleteChecksCommittedActiveReferences(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		name := "committed active device blocks deletion"
+		if !active {
+			name = "committed soft delete permits brand deletion"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := testdb.Open(t)
+			repo := postgres.New(pool)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			brand, err := repo.CreateBrand(ctx, "Acme")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const id = "00000000-0000-4000-8000-000000000001"
+			if !active {
+				if _, err := repo.Create(ctx, device.Device{
+					ID: id, Name: "Router", Brand: brand.Name, State: device.Available,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackTestTransaction(t, tx)
+
+			if _, err := tx.Exec(ctx, "SELECT id FROM brands WHERE id = $1 FOR SHARE", brand.ID); err != nil {
+				t.Fatal(err)
+			}
+			if active {
+				const insert = `INSERT INTO devices (id, name, brand_id, state)
+					VALUES ($1, 'Router', $2, 'available')`
+				if _, err := tx.Exec(ctx, insert, id, brand.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := tx.Exec(ctx, "UPDATE devices SET deleted_at = now() WHERE id = $1", id); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			result := make(chan error, 1)
+			go func() { result <- repo.DeleteBrand(ctx, brand.ID) }()
+			waitForRowLock(ctx, t, pool, tx, result)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			var want error
+			if active {
+				want = device.ErrBrandReferenced
+			}
+			if err := <-result; !errors.Is(err, want) {
+				t.Fatalf("delete brand returned %v, want %v", err, want)
+			}
+			var retainedID int64
+			if err := pool.QueryRow(ctx, "SELECT brand_id FROM devices WHERE id = $1", id).Scan(&retainedID); err != nil || retainedID != brand.ID {
+				t.Fatalf("historical reference = %d, error = %v", retainedID, err)
+			}
+		})
+	}
+}
+
+func TestDeviceCreateRejectsBrandDeletedWhileWaiting(t *testing.T) {
+	pool := testdb.Open(t)
+	repo := postgres.New(pool)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	brand, err := repo.CreateBrand(ctx, "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackTestTransaction(t, tx)
+
+	if _, err := tx.Exec(ctx, "SELECT id FROM brands WHERE id = $1 FOR UPDATE", brand.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "UPDATE brands SET deleted_at = now() WHERE id = $1", brand.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := repo.Create(ctx, device.Device{
+			ID: "00000000-0000-4000-8000-000000000001", Name: "Router",
+			Brand: brand.Name, State: device.Available,
+		})
+		result <- err
+	}()
+	waitForRowLock(ctx, t, pool, tx, result)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, device.ErrUnknownDeviceBrand) {
+		t.Fatalf("create device returned %v, want %v", err, device.ErrUnknownDeviceBrand)
 	}
 }

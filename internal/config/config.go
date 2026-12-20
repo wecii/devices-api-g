@@ -11,15 +11,17 @@ import (
 )
 
 type Config struct {
-	HTTPAddr    string
-	DatabaseURL string
-	LogLevel    slog.Level
+	DatabaseDemo bool
+	HTTPAddr     string
+	DatabaseURL  string
+	LogLevel     slog.Level
 }
 
 func Load() (Config, error) {
 	config := Config{
-		HTTPAddr:    os.Getenv("HTTP_ADDR"),
-		DatabaseURL: strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DatabaseDemo: os.Getenv("ENABLE_DATABASE_DEMO") == "true",
+		HTTPAddr:     os.Getenv("HTTP_ADDR"),
+		DatabaseURL:  strings.TrimSpace(os.Getenv("DATABASE_URL")),
 	}
 	if config.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")

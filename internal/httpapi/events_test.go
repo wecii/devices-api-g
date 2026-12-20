@@ -21,6 +21,7 @@ import (
 
 func TestSSECommittedChanges(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme", "Other", "Updated")
 	repo := postgres.New(pool)
 	hub := event.NewHub(2, 32)
 	api := New(device.NewService(repo, hub.Publish), hub, nil, slog.Default())
@@ -178,7 +179,9 @@ func TestSSEDisconnectReleasesSubscription(t *testing.T) {
 }
 
 func TestConcurrentCommittedEventChain(t *testing.T) {
-	repo := postgres.New(testdb.Open(t))
+	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme")
+	repo := postgres.New(pool)
 	hub := event.NewHub(1, 8)
 	defer hub.Close()
 	sub, err := hub.Subscribe()

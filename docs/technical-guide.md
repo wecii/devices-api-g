@@ -6,7 +6,7 @@ See the [README](../README.md) to start the API.
 
 Compose accepts `API_PORT` and `LOG_LEVEL` through the shell or a copy of [.env.example](../.env.example) named `.env`. Its bundled database credentials are for local use. For running the binary directly, set `DATABASE_URL` to a PostgreSQL DSN, then run `go run ./cmd/api migrate` followed by `go run ./cmd/api`. Direct runs default to `HTTP_ADDR=:8080` and `LOG_LEVEL=INFO`. Use Go 1.25 or later for local builds.
 
-`docker compose down` stops the stack and preserves the named database volume. `docker compose down -v` permanently deletes the local database volume and its contents. The consolidated version 1 migration requires an empty database if the previous schema was already applied.
+`docker compose down` stops the stack and preserves the named database volume. `docker compose down -v` permanently deletes the local database volume and its contents. The single version 1 migration initializes the complete schema on a fresh database. Databases initialized with an earlier development schema require a fresh volume.
 
 ## HTTP API
 
@@ -15,7 +15,7 @@ See [OpenAPI 3.1](../api/openapi.yaml) for request and response schemas.
 | Method | Path | Result |
 |---|---|---|
 | POST | `/devices` | Create, 201 with `Location` |
-| GET | `/devices` | List with `brand`, `state`, `limit` and `offset`, 200 |
+| GET | `/devices` | List with `brand`, `state`, `q`, `limit` and `cursor`, 200 |
 | GET | `/devices/{id}` | Read, 200 |
 | PUT | `/devices/{id}` | Replace all mutable fields, 200 |
 | PATCH | `/devices/{id}` | Change supplied mutable fields, 200 |
@@ -24,11 +24,28 @@ See [OpenAPI 3.1](../api/openapi.yaml) for request and response schemas.
 | GET | `/health/live` | Process liveness, 200 |
 | GET | `/health/ready` | Database readiness, 200 or 503 |
 
-The resource has a generated UUID and a database-assigned UTC creation timestamp. Both are immutable. POST and PUT require `name`, `brand` and `state`. PATCH requires at least one of those fields. The API rejects duplicate keys, unknown fields, explicit nulls and bodies over 16 KiB. Names and brands are trimmed, limited to 255 Unicode characters after trimming, and may repeat. The brand filter matches the stored string exactly and case-sensitively. Both filters can be combined.
+The resource has a generated UUID and a database-assigned UTC creation timestamp. Both are immutable. POST and PUT require `name`, `brand` and `state`. PATCH requires at least one of those fields. The API rejects duplicate keys, unknown fields, explicit nulls and bodies over 16 KiB. Device names and brand names are trimmed and limited to 255 Unicode characters after trimming. Multiple devices can share the same name or brand. The brand filter matches the stored string exactly and case-sensitively. Repeat `brand` or `state` to match any value in that filter. When both filters are present a device must match both. For example, `GET /devices?brand=Acme&brand=Other&state=available&state=in-use` lists available or in-use devices from either brand.
 
-`GET /devices` returns an object with `items`, `total`, `limit` and `offset`. The limit defaults to 20 and accepts 1–100. The offset defaults to 0 and accepts non-negative 64-bit integers. Invalid, empty or repeated parameters return 400. For example, `GET /devices?brand=Acme&state=available&limit=10&offset=20` skips the first 20 matching devices and returns up to 10, newest first by `created_at DESC, id DESC`. The filtered total includes all matching devices before pagination. Out-of-range offsets return an empty `items` array and the same filtered total.
+Use `q` to search the device name and brand name together. PostgreSQL full-text search with the `simple` configuration matches words case-insensitively, requires all search terms, and keeps the newest-first order. Terms can match in different fields. For example, `q=Acme+router` can match brand Acme and device name Router A. Search combines with brand and state filters. The API trims `q` and accepts 1–255 characters.
 
-States are `available`, `in-use` and `inactive`. Every state transition is allowed. Changing name or brand while the persisted state is `in-use` rejects the entire update with 409, even when the same request would leave that state. Resubmitting the same normalized values is allowed. Deleting a device in `in-use` also returns 409. A successful DELETE sets the nullable `deleted_at` timestamp and retains the row. Lists and totals exclude soft-deleted devices. GET by ID, PUT, PATCH and repeated DELETE return 404 for a soft-deleted device.
+#### Cursor pagination
+
+Omit `cursor` or pass `cursor=start` for the first page. Pass the returned `nextCursor` as `cursor` on the next request and keep the same search and filters. The default page size is 20, with an accepted range of 1–100. The response contains `items` and `limit`, plus `nextCursor` when more items follow. Stop when `nextCursor` is absent.
+
+```sh
+base=http://localhost:8080/devices
+page=$(curl -fsS "$base?q=Acme+router&state=available&limit=20")
+cursor=$(printf '%s\n' "$page" | jq -r '.nextCursor // empty')
+if [ -n "$cursor" ]; then
+  curl -fsS "$base?q=Acme+router&state=available&limit=20&cursor=$cursor"
+fi
+```
+
+Treat the cursor as opaque. The API returns `400` for malformed cursors, changed search or filter values, or unsupported parameters such as `offset`. Filter order and repeated values do not affect cursor validity.
+
+Each page uses the last item's `(created_at, id)` as an exclusive boundary in descending order. The UUID breaks ties between equal timestamps. Inserts ahead of the boundary stay out of subsequent pages, and the boundary still works if its row is deleted. Each request reads current data, so deletions and changes to filtered fields can affect later pages.
+
+States are `available`, `in-use` and `inactive`. Every state transition is allowed. Changing name or brand while the persisted state is `in-use` rejects the entire update with 409, even when the same request would leave that state. Resubmitting the same normalized values is allowed. Deleting a device in `in-use` also returns 409. A successful DELETE sets the nullable `deleted_at` timestamp and retains the row. Lists exclude soft-deleted devices. GET by ID, PUT, PATCH and repeated DELETE return 404 for a soft-deleted device.
 
 ### Brands
 
@@ -38,20 +55,30 @@ States are `available`, `in-use` and `inactive`. Every state transition is allow
 | POST | `/brands` | Create a brand from `{"name":"Acme"}` |
 | GET | `/brands/{id}` | Get a brand by its numeric ID |
 | PUT, PATCH | `/brands/{id}` | Rename a brand with `{"name":"New name"}` |
-| DELETE | `/brands/{id}` | Delete a brand if no device references it |
+| DELETE | `/brands/{id}` | Soft-delete a brand if no active device references it |
 
-A brand rename updates the name displayed by all linked devices. PUT and PATCH on a brand return `409 Conflict` with code `brand_in_use` while any active device linked to that brand is in use. Device writes still accept a brand name and create the brand if it does not exist. Duplicate brand names and attempts to delete brands referenced by active or soft-deleted devices return `409 Conflict`.
+A brand rename updates the name displayed by all linked devices. PUT and PATCH on a brand return `409 Conflict` with code `brand_in_use` while any active device linked to that brand is in use. Device creation and updates accept the name of an active brand. Create new brands with `POST /brands`. An unknown or soft-deleted brand name returns `422 Unprocessable Entity` with code `unknown_device_brand` when the device write can otherwise proceed. Duplicate active brand names and attempts to delete brands referenced by active devices return `409 Conflict`. Deletion sets `deleted_at` and retains the row. Deleted brands are excluded from lists and return 404 on subsequent reads or mutations. The name can be reused by creating a new brand with a new ID.
 
 ## Browser demo
 
 Open [Device Console](http://localhost:8080/demo/) after starting Compose. The console is served by the API and uses the same PostgreSQL data as the REST endpoints.
 
-1. On an empty database, select **Load test data** to populate the brand choices. Then select **New device** and create an available device. Use **Inventory** to filter by exact brand, state, or both. Change **Per page** and use **Previous** or **Next** to navigate results. Open a row or paste its UUID into **Find by UUID** to issue a GET.
-2. With **State events** showing **Live**, set the device state to **In use** and select **Save (PATCH)**. The state transition appears in the stream. Open the PATCH entry in **API activity** to inspect its payload and response.
+1. On an empty database, select **New device**, enter a name and click **Create device**. The required **Brand** field shows **No brands available** and the browser blocks the submission. Enter a brand name in **Brands** and select **Create brand**. The open device form and inventory filters refresh automatically. Select the brand and create an available device. **Load test data** creates any missing sample brands before inserting sample devices. Use **Search devices** in **Inventory** to search device and brand names, then click **Apply**. You can combine search with exact brand and state filters. Change **Per page** and use **Previous** or **Next** to navigate cursor pages. The console tracks visited cursors for **Previous**, and changing search, filters or page size restarts at the first page. It shows the current page number and how many devices are on that page. Open a row or paste its UUID into **Find by UUID** to issue a GET.
+2. In the open device’s details, select **Connect to device** to show only its state events. Once **State events** shows **Live**, set the device state to **In use** and select **Save (PATCH)**. The state transition appears in the stream. Select **Watch all devices** to return to the full feed. Open the PATCH entry in **API activity** to inspect its payload and response.
 3. Try changing the brand or deleting the in-use device. The API returns 409 and the activity panel shows the error. Cancel the unsaved edit and reopen the device before making a state-only change.
 4. Set the state back to **Available** using **Replace (PUT)**, then delete the device. **Check health** calls the liveness and readiness endpoints and records both results in **API activity**.
 
-To try the brand refresh, open an available device on a brand with no in-use devices and edit its name without saving. Find the brand ID with `GET /brands`, then rename it with `PATCH /brands/{id}`. With the stream connected, the new brand name appears in the inventory, filter choices and open form. The edited device name stays in the form.
+To try the brand refresh, open an available device on a brand with no in-use devices and edit its name without saving. Select that brand in **Brands**, enter its new name and click **Save brand**. The new name appears in the inventory, filters and open device form. To check restrictions, try **Save brand** while a linked device is in use or **Delete brand** while an active device still references it. The console displays the API’s `409` response. The edited device name stays in the form.
+
+### Concurrency test
+
+Choose a scenario under **Concurrency test** and click **Run test**. The console prepares an isolated test fixture, sends both requests concurrently, and fetches the final state.
+
+- **Update name and state together** verifies that both PATCH requests succeed and that the final device reflects both changes.
+- **Set in use while deleting** accepts either valid order. If the update wins, deletion returns `409`. If deletion wins, the update returns `404`.
+- **Delete brand while creating a device** starts with an unused brand. If creation wins, brand deletion returns `409` and both records stay active. If deletion wins, device creation returns `422` and the brand lookup returns `404`.
+
+The panel shows the HTTP status, browser-measured elapsed time in milliseconds, and the relevant record details for each request. The timer starts before sending the request and includes reading its response body. **API activity** shows individual HTTP responses. Test records remain in the database for inspection.
 
 ## Terminal demo
 
@@ -61,9 +88,10 @@ Open the stream in one terminal:
 curl -N http://localhost:8080/devices/events
 ```
 
-In a second terminal, run the following with `curl` and `jq`:
+In a second terminal, use `POST /brands` to create Acme if it is missing from `GET /brands`, then run the device requests with `curl` and `jq`:
 
 ```sh
+curl -i -X POST http://localhost:8080/brands -H 'Content-Type: application/json' -d '{"name":"Acme"}'
 base=http://localhost:8080/devices
 id=$(curl -fsS -X POST "$base" -H 'Content-Type: application/json' \
   -d '{"name":"Router A","brand":"Acme","state":"available"}' | jq -er .id)
@@ -85,7 +113,7 @@ data: {"deviceId":"550e8400-e29b-41d4-a716-446655440000","previousState":"availa
 
 The brand PATCH and first DELETE return 409. The next PATCH emits the reverse transition. The final DELETE returns 204. Device creation, deletion, name-only or brand-only device updates, no-op device updates and failed device mutations produce no state events.
 
-Successful creation, renaming and deletion through the brand endpoints emit this frame after the write commits. Refresh `GET /brands` and any device views that show brand names.
+Successful brand creation, renaming and soft deletion emit this frame after the write commits. Refresh `GET /brands` and any device views that show brand names.
 
 ```text
 event: brands.changed
@@ -99,7 +127,7 @@ HTTP handlers decode requests and delegate business rules to the device service.
 
 Delivery is best-effort with one API instance. The server sends heartbeat comments every 20 seconds, caps subscriptions at 128 and disconnects a subscriber whose 32-event buffer fills. Clients can reconnect and fetch the current device list and brand catalog. There is no replay, global ordering or atomic list-and-subscribe operation. A crash between commit and enqueue can lose an event. A connection failure during commit can leave the outcome uncertain. Use GET to confirm state before retrying a mutation. Direct database writes and additional API instances are outside the event ordering guarantee.
 
-The local API binds to loopback in Compose. The service has no authentication. Potential extensions include access control, cursor pagination, a transactional outbox for durable delivery, and metrics for database and subscription health.
+The local API binds to loopback in Compose. The service has no authentication. Potential extensions include access control, a transactional outbox for durable delivery, and metrics for database and subscription health.
 
 ## Verification
 
@@ -117,19 +145,20 @@ TEST_DATABASE_URL='postgres://postgres:devices@127.0.0.1:55432/devices_test?sslm
 docker stop devices-db-test
 ```
 
-Run the readiness command again if PostgreSQL is still starting. Without `TEST_DATABASE_URL`, tests requiring PostgreSQL are skipped.
+Run the readiness command again if PostgreSQL is still starting. Without `TEST_DATABASE_URL`, tests requiring PostgreSQL are skipped. The [CI workflow](../.github/workflows/ci.yaml) provisions a dedicated test database and runs the integration tests alongside the unit tests.
 
 ## Acceptance criteria
 
 | Expected behavior | How to verify |
 | --- | --- |
 | Clients can create, read, replace, partially update and soft-delete devices. The API assigns the ID and creation timestamp, keeps both immutable and rejects invalid requests. | `TestDeviceREST`, `TestInvalidRequests` and the [database schema](../migrations/001_create_devices.sql) |
-| The device list supports brand and state filters, returns the filtered total before pagination and excludes soft-deleted devices. | `TestDevicePagination` and `TestListFiltersAndPagination` |
-| Clients can manage brands. Renames appear on linked devices once none are in use. Referenced brands cannot be deleted. | `TestBrandREST` and `TestBrandRepository` |
+| The device list supports brand and state filters, full-text search and cursor pagination. Soft-deleted devices are excluded. | `TestDevicePagination` and `TestListFiltersAndPagination` |
+| Clients can manage brands. Renames appear on linked devices once none are in use. Active device references block brand deletion. | `TestBrandREST` and `TestBrandRepository` |
+| Device writes require an active brand. An unknown or deleted brand returns 422 on an otherwise valid write. | `TestBrandREST`, `TestDeviceWritesRejectUnknownBrand` and the [browser demo](#browser-demo) |
 | An in-use device can change state. Attempts to change its name or brand or to delete it return 409. Concurrent mutations apply these rules to the latest committed row. | `TestApply`, `TestConcurrentMutations`, `TestUpdateReadsCommittedLockedRow` and `TestSoftDeleteWaitsForLockedRow` |
 | SSE subscribers receive committed state changes in per-device order within one API process. Failed mutations and updates that leave the state unchanged emit no state event. | `TestPublishOnlyAfterCommitInDeviceOrder`, `TestSSECommittedChanges` and `TestConcurrentCommittedEventChain` |
 | Compose runs migrations before starting the API, runs the API as a non-root user and preserves data across restarts. Readiness reports database outages. | [Compose configuration](../compose.yaml), [Dockerfile](../Dockerfile), `TestReadinessAndLiveness` and the startup steps in the [README](../README.md) |
-| The project builds, passes vet and passes unit and PostgreSQL integration tests with the race detector. | Commands in [Verification](#verification) |
+| The project builds, passes vet and passes unit and PostgreSQL integration tests with the race detector. | Commands in [Verification](#verification) and the [CI workflow](../.github/workflows/ci.yaml) |
 | Successful brand endpoint mutations notify SSE subscribers after commit, so clients can refresh brand choices and device views. | `TestBrandMutationsNotifySSESubscribers` and the [browser demo](#browser-demo) |
 | A new user can start the API, find the request and response schemas and try an SSE subscription. | [README](../README.md), [OpenAPI contract](../api/openapi.yaml) and [terminal demo](#terminal-demo) |
 
@@ -143,11 +172,59 @@ PUT requires all mutable fields and replaces them. PATCH changes only the fields
 
 ### Storage and concurrent updates
 
-The repository uses pgx for connection pooling and transactions, with SQL kept in the repository. Each device references a shared brand row through an indexed foreign key. Partial indexes support state filtering and newest-first listing for devices that have not been deleted. [Database schema](../migrations/001_create_devices.sql) · [PostgreSQL repository](../internal/postgres/device_repository.go)
+The repository uses pgx for connection pooling and transactions. Each device references a shared brand row through a foreign key. [Database schema](../migrations/001_create_devices.sql)
+
+#### Database entity relationship diagram
+
+```mermaid
+erDiagram
+    brands ||..o{ devices : "is referenced by"
+
+    brands {
+        bigint id PK "Generated identity"
+        text name "Required, unique among active brands"
+        timestamptz created_at "Required, defaults to now()"
+        timestamptz updated_at "Required, defaults to now()"
+        timestamptz deleted_at "Nullable, set on soft delete"
+    }
+
+    devices {
+        uuid id PK
+        text name "Required"
+        bigint brand_id FK "Required, references brands.id"
+        device_state state "available, in-use, inactive"
+        timestamptz created_at "Required, defaults to now()"
+        timestamptz updated_at "Required, defaults to now()"
+        timestamptz deleted_at "Nullable, set on soft delete"
+    }
+
+    devices_schema_versions {
+        integer version PK "Applied migration version"
+    }
+```
+
+Each device references exactly one brand. A brand can have zero or more devices. Soft-deleted devices retain their brand references and do not block soft deletion of the brand. The standalone `devices_schema_versions` table records applied migrations. [Initial schema](../migrations/001_create_devices.sql) · [Migration runner](../migrations/migrate.go)
+
+#### Row timestamps
+
+PostgreSQL initializes `created_at` and `updated_at` to the same time when it inserts a brand or device. Repository writes set `updated_at` on actual changes, including soft deletion. A no-op update leaves it unchanged. Renaming a brand updates the brand row's timestamp. Linked device rows retain their own timestamps, while reads display the new brand name. The existing device `createdAt` remains in API responses. Brand timestamps and `updated_at` are stored for database use. [Device repository](../internal/postgres/device_repository.go) · [Brand repository](../internal/postgres/brand_repository.go)
+
+#### Device list indexes and query paths
+
+| Query | Index keys | Purpose |
+| --- | --- | --- |
+| Active devices, newest first | `(created_at DESC, id DESC)` | Ordered scan and cursor boundary on the active inventory |
+| Active devices filtered by brand | `(brand_id, created_at DESC, id DESC)` | Match the brand ID resolved from the brand name and scan that brand's devices in page order |
+| Active devices filtered by state | `(state, created_at DESC, id DESC)` | Match a state and scan that state's devices in page order |
+| Brand foreign-key lookups | `(brand_id)` | Cover historical references as well as active device references |
+
+The first three indexes are partial and cover rows where `deleted_at IS NULL`. The full `brand_id` index remains available for historical references. When a request combines filters or matches multiple values, PostgreSQL can use the available indexes to narrow the candidates and sort the combined result as needed. [Database schema](../migrations/001_create_devices.sql)
+
+Cursor pages fetch up to `limit + 1` rows to decide whether to return `nextCursor`. They skip the exact count. For search requests, PostgreSQL builds the search vector from the joined device and brand names and compares it with a plain-text query. A rename is reflected on the next request. The existing indexes still support filters and cursor ordering, and the joined search vector is evaluated at query time. [PostgreSQL repository](../internal/postgres/device_repository.go)
 
 Before updating or deleting a device, the repository locks its row and checks the current state. If another request has just moved the device to `in-use`, an attempted rename or deletion sees that state and returns 409. PATCH also merges its fields into the locked row, so concurrent updates to different fields can both take effect. Device writes that enter `in-use` and brand renames lock the same brand row so the rename checks the committed device state. [PostgreSQL repository](../internal/postgres/device_repository.go)
 
-Deleting a device sets `deleted_at`. The row stays in the database and is excluded from device lookups, mutations and lists. Each list request reads the filtered count and page from the same database snapshot. Results can shift between page requests when devices are added, updated or deleted. [PostgreSQL repository](../internal/postgres/device_repository.go)
+Deleting a device sets `deleted_at`. The row stays in the database and is excluded from device lookups, mutations and lists. [PostgreSQL repository](../internal/postgres/device_repository.go)
 
 ### Device and brand notifications
 
@@ -157,4 +234,4 @@ SSE lets the server push device state changes and brand catalog updates over HTT
 
 Compose starts PostgreSQL, waits for it to report healthy, runs versioned migrations and then starts the API. Liveness checks whether the API process responds. Readiness checks whether it can reach PostgreSQL, so a database outage can make readiness fail while liveness still succeeds. [Compose configuration](../compose.yaml) · [Migration runner](../migrations/migrate.go) · [Health handlers](../internal/httpapi/lifecycle.go)
 
-The API serves the browser console from the same origin as its REST and SSE endpoints, so the console exercises the same routes as other clients. Integration tests use PostgreSQL to check lock waits, rollbacks and commit failures. The Go race detector checks concurrent code such as subscription management. [Console assets](../internal/httpapi/demo/)
+The API serves the browser console from the same origin as its REST and SSE endpoints, so the console exercises the same routes as other clients. Integration tests use PostgreSQL to check lock waits, rollbacks and commit failures. The Go race detector checks concurrent code such as subscription management. [Console assets](../internal/httpapi/demo/) · [CI workflow](../.github/workflows/ci.yaml)

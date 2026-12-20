@@ -11,6 +11,12 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="product"><span class="product-icon" aria-hidden="true"></span>Device Console</div>
+      {{if .}}
+      <nav class="page-actions" aria-label="Console views">
+        <a class="button compact" href="/demo/" aria-current="page">Console</a>
+        <a class="button compact" href="/demo/database">Database</a>
+      </nav>
+      {{end}}
       <div class="health">
         <span class="signal" id="live-status" data-tone="idle">Liveness <strong>Checking</strong></span>
         <span class="signal" id="ready-status" data-tone="idle">Readiness <strong>Checking</strong></span>
@@ -33,19 +39,20 @@
       <div class="column">
         <section class="panel" aria-labelledby="inventory-heading">
           <div class="panel-heading">
-            <div class="heading-with-count"><h2 id="inventory-heading">Inventory</h2><span id="device-count" class="count">—</span></div>
+            <h2 id="inventory-heading">Inventory</h2>
             <button class="button compact" id="refresh">Refresh</button>
           </div>
           <form id="filters" class="controls">
-            <label>Brand<select name="brand"><option value="">All brands</option></select></label>
-            <label>State<select name="state">
-              <option value="">All states</option>
+            <label class="device-search">Search devices<input type="search" name="q" placeholder="Device or brand name"></label>
+            <label>Brands<select name="brand" multiple size="3" aria-describedby="filter-help"></select></label>
+            <label>States<select name="state" multiple size="3" aria-describedby="filter-help">
               <option value="available">Available</option>
               <option value="in-use">In use</option>
               <option value="inactive">Inactive</option>
             </select></label>
             <button class="button" type="submit">Apply</button>
             <button class="button quiet" type="reset">Clear</button>
+            <small id="filter-help">Hold Ctrl or ⌘ to select multiple items.</small>
           </form>
           <p class="feedback" id="brand-feedback" role="status" data-tone="bad" hidden></p>
           <div class="table-scroll">
@@ -58,8 +65,8 @@
           <div class="pagination" aria-label="Inventory pagination">
             <label for="page-limit">Per page</label>
             <select id="page-limit">
-              <option value="5">5</option>
-              <option value="20" selected>20</option>
+              <option value="5" selected>5</option>
+              <option value="20">20</option>
               <option value="50">50</option>
               <option value="100">100</option>
             </select>
@@ -67,6 +74,21 @@
             <button class="button compact" id="previous-page" disabled>Previous</button>
             <button class="button compact" id="next-page" disabled>Next</button>
           </div>
+        </section>
+        <section class="panel" aria-labelledby="concurrency-heading">
+          <div class="panel-heading"><h2 id="concurrency-heading">Concurrency test</h2></div>
+          <form id="concurrency-form" class="lookup">
+            <label>Scenario<select name="scenario">
+              <option value="merge">Update name and state together</option>
+              <option value="delete">Set in use while deleting</option>
+              <option value="brand-delete">Delete brand while creating a device</option>
+            </select></label>
+            <button class="button" type="submit">Run test</button>
+          </form>
+          <p class="feedback" id="concurrency-status" role="status" hidden></p>
+          <ol id="concurrency-results" class="feed" aria-live="polite">
+            <li class="empty">Each run uses a new test brand. Records are kept for inspection.</li>
+          </ol>
         </section>
         <section class="panel" aria-labelledby="activity-heading">
           <div class="panel-heading">
@@ -76,7 +98,19 @@
           <div id="activity" class="feed"><p class="empty">Requests and responses appear here.</p></div>
         </section>
       </div>
-      <aside class="column" aria-label="Device actions and state events">
+      <aside class="column" aria-label="Device and brand actions, and state events">
+        <section class="panel" aria-labelledby="brand-heading">
+          <div class="panel-heading"><h2 id="brand-heading">Brands</h2></div>
+          <form id="brand-form" class="brand-form">
+            <label>Brand<select name="brandId"><option value="">New brand</option></select></label>
+            <label>Brand name<input name="name" required autocomplete="off"></label>
+            <div class="editor-actions">
+              <button class="button" id="brand-save" type="submit">Create brand</button>
+              <button class="button danger" id="brand-delete" type="button" hidden>Delete brand</button>
+            </div>
+          </form>
+          <p class="feedback" id="brand-action-feedback" role="status" hidden></p>
+        </section>
         <section class="panel" aria-labelledby="detail-heading">
           <div class="panel-heading"><h2 id="detail-heading">Device details</h2></div>
           <form id="lookup" class="lookup">
@@ -89,6 +123,7 @@
             <div class="metadata" id="metadata" hidden>
               <span id="selected-state" class="state"></span>
               <dl><dt>UUID</dt><dd id="selected-id"></dd><dt>Created (UTC)</dt><dd id="selected-created"></dd></dl>
+              <button class="button compact" id="device-stream-connect" type="button">Connect to device</button>
               <p id="rule" hidden>While in use, the device cannot be renamed, rebranded or deleted.</p>
             </div>
             <div class="labels">
@@ -114,7 +149,8 @@
             <span class="signal" id="stream-status" data-tone="idle" role="status"><strong>Connecting</strong></span>
           </div>
           <div class="event-toolbar">
-            <code>GET /devices/events</code>
+            <span id="stream-scope">All devices</span>
+            <button class="button compact" id="stream-all" hidden>Watch all devices</button>
             <button class="button compact" id="stream-toggle">Disconnect</button>
           </div>
           <ol id="events" class="feed"></ol>

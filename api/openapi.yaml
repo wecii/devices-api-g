@@ -13,7 +13,7 @@ paths:
   /brands:
     get:
       operationId: listBrands
-      summary: List brands in name order
+      summary: List active brands in name order
       responses:
         '200':
           description: Brand list
@@ -26,7 +26,7 @@ paths:
         '503': {$ref: '#/components/responses/Unavailable'}
     post:
       operationId: createBrand
-      summary: Create a brand with a unique, case-sensitive name
+      summary: Create an active brand with a unique, case-sensitive name
       requestBody: {$ref: '#/components/requestBodies/BrandName'}
       responses:
         '201':
@@ -88,12 +88,13 @@ paths:
         '503': {$ref: '#/components/responses/Unavailable'}
     delete:
       operationId: deleteBrand
-      summary: Delete an unreferenced brand
+      summary: Soft-delete a brand with no active device references
+      description: The brand is removed from the active catalog and its name becomes available for reuse.
       responses:
         '204':
-          description: Brand deleted
+          description: Brand soft-deleted.
         '409':
-          description: A device, including a soft-deleted device, references this brand.
+          description: An active device references this brand.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -106,27 +107,41 @@ paths:
       operationId: listDevices
       summary: List devices in descending creation time and ID order
       description: |
-        Combine filters with AND. Soft-deleted devices are excluded from items and total.
-        Empty, repeated and unknown query parameters are rejected.
+        Repeat brand or state to match any value in that filter. Combine filters and search with AND.
+        Omit cursor or use cursor=start for the first page. Soft-deleted devices are excluded.
+        Empty values, unknown parameters and repeated q, limit or cursor parameters are rejected.
       parameters:
         - name: brand
           in: query
-          description: Exact, case-sensitive match.
-          schema: {type: string, minLength: 1}
+          description: Match any of these exact, case-sensitive brand names.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string, minLength: 1}
         - name: state
           in: query
-          schema: {$ref: '#/components/schemas/State'}
+          description: Match any of these states.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {$ref: '#/components/schemas/State'}
+        - name: q
+          in: query
+          description: Case-insensitive full-text search across device and brand names. All terms must match across the combined names. Length is measured after trimming.
+          schema: {type: string, minLength: 1, maxLength: 255}
         - name: limit
           in: query
           description: Maximum number of devices in the page.
           schema: {type: integer, minimum: 1, maximum: 100, default: 20}
-        - name: offset
+        - name: cursor
           in: query
-          description: Number of matching devices to skip before returning items.
-          schema: {type: integer, format: int64, minimum: 0, maximum: 9223372036854775807, default: 0}
+          description: Omit or use start for the first page. Use nextCursor from the previous page to continue with the same search and filters.
+          schema: {type: string, minLength: 1, maxLength: 160}
       responses:
         '200':
-          description: Matching page. An offset at or beyond the end returns an empty items array and the filtered total.
+          description: Matching devices and a continuation cursor when more items follow.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DevicePage'}
@@ -136,6 +151,7 @@ paths:
     post:
       operationId: createDevice
       summary: Create a device
+      description: Use an active brand name from GET /brands. Create new brands with POST /brands first.
       requestBody: {$ref: '#/components/requestBodies/Full'}
       responses:
         '201':
@@ -148,6 +164,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Device'}
         '400': {$ref: '#/components/responses/Invalid'}
+        '422': {$ref: '#/components/responses/UnknownDeviceBrand'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -176,6 +193,7 @@ paths:
         '400': {$ref: '#/components/responses/Invalid'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/InUseUpdate'}
+        '422': {$ref: '#/components/responses/UnknownDeviceBrand'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -195,6 +213,7 @@ paths:
         '400': {$ref: '#/components/responses/Invalid'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/InUseUpdate'}
+        '422': {$ref: '#/components/responses/UnknownDeviceBrand'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -223,7 +242,8 @@ paths:
         Each device.state.changed frame contains a JSON object with deviceId (UUID),
         previousState and newState. Both states are available, in-use or inactive.
         A brands.changed frame with an empty JSON object follows successful brand creation,
-        rename or deletion through the brand endpoints. Clients can refresh the brand catalog.
+        rename or soft deletion.
+        Clients can refresh the brand catalog.
         Delivery is best-effort. After reconnecting, fetch the current devices and brands.
       responses:
         '200':
@@ -284,6 +304,15 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Brand'}
+    UnknownDeviceBrand:
+      description: The supplied device brand name is unknown or belongs to a soft-deleted brand.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example:
+            error:
+              code: unknown_device_brand
+              message: Choose an existing brand from GET /brands.
     BrandNotFound:
       description: Brand not found
       content:
@@ -358,20 +387,15 @@ components:
     DevicePage:
       type: object
       additionalProperties: false
-      required: [items, total, limit, offset]
+      required: [items, limit]
       properties:
         items:
           type: array
           items: {$ref: '#/components/schemas/Device'}
-        total:
-          type: integer
-          format: int64
-          minimum: 0
-          description: Count of all matching devices before pagination, excluding soft-deleted rows.
         limit: {type: integer, minimum: 1, maximum: 100}
-        offset: {type: integer, format: int64, minimum: 0}
-      examples:
-        - {items: [], total: 0, limit: 20, offset: 0}
+        nextCursor:
+          type: string
+          description: Cursor for the next page. Omitted on the last page.
     State:
       type: string
       enum: [available, in-use, inactive]
@@ -385,7 +409,9 @@ components:
       minProperties: 1
       properties:
         name: {$ref: '#/components/schemas/Label'}
-        brand: {$ref: '#/components/schemas/Label'}
+        brand:
+          $ref: '#/components/schemas/Label'
+          description: Name of an existing active brand from GET /brands.
         state: {$ref: '#/components/schemas/State'}
     FullDeviceInput:
       allOf:
@@ -398,7 +424,11 @@ components:
       properties:
         id: {type: string, format: uuid, readOnly: true}
         name: {type: string, minLength: 1, maxLength: 255}
-        brand: {type: string, minLength: 1, maxLength: 255}
+        brand:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Name of an existing active brand from GET /brands.
         state: {$ref: '#/components/schemas/State'}
         createdAt: {type: string, format: date-time, readOnly: true, description: Creation timestamp in UTC.}
       examples:

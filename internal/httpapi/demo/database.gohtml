@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Database · Device Console</title>
+  <link rel="stylesheet" href="/demo/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="product"><span class="product-icon" aria-hidden="true"></span>Device Console</div>
+      <nav class="page-actions" aria-label="Console views">
+        <a class="button compact" href="/demo/">Console</a>
+        <a class="button compact" href="/demo/database" aria-current="page">Database</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section class="page-heading">
+      <div>
+        <h1>Database</h1>
+        <p>Read-only PostgreSQL records. Timestamps are in UTC.</p>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="table-heading">
+      <div class="panel-heading">
+        <h2 id="table-heading">{{.Table}}</h2>
+        <nav class="page-actions" aria-label="Database tables">
+          <a class="button compact" href="?table=devices"{{if eq .Table "devices"}} aria-current="page"{{end}}>Devices</a>
+          <a class="button compact" href="?table=brands"{{if eq .Table "brands"}} aria-current="page"{{end}}>Brands</a>
+        </nav>
+      </div>
+      {{if .Rows}}
+      <div class="table-scroll database-table">
+        <table>
+          <thead><tr>{{range .Columns}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+          <tbody>
+            {{range .Rows}}<tr>{{range .}}<td>{{if .}}{{.}}{{else}}<code>NULL</code>{{end}}</td>{{end}}</tr>{{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}
+      <p class="empty">No records on this page.</p>
+      {{end}}
+      <nav class="pagination" aria-label="Database pagination">
+        <span>Page {{.Page}}</span>
+        {{if .Previous}}<a class="button compact" href="?table={{.Table}}&amp;page={{.Previous}}">Previous</a>{{end}}
+        {{if .Next}}<a class="button compact" href="?table={{.Table}}&amp;page={{.Next}}">Next</a>{{end}}
+      </nav>
+    </section>
+  </main>
+</body>
+</html>

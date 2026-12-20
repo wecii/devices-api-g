@@ -13,6 +13,7 @@ import (
 
 func TestUpdateAfterBlockingTransactionRollsBack(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme", "Other")
 	service := device.NewService(postgres.New(pool), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -51,6 +52,7 @@ func TestUpdateAfterBlockingTransactionRollsBack(t *testing.T) {
 
 func TestCanceledUpdateWaitingForRowLock(t *testing.T) {
 	pool := testdb.Open(t)
+	testdb.SeedBrands(t, pool, "Acme", "Other")
 	repo := postgres.New(pool)
 	service := device.NewService(repo, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
