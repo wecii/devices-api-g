@@ -2,13 +2,13 @@
 
 **Status** — Proposals for future work.  
 **Reference** — Devices API Engineering Specification & Implementation Plan v1.0.  
-**Purpose** — Describe when, why, and in what order to evolve the system for real workloads while keeping the challenge scope focused.
+**Purpose** — Describe when, why, and in what order to evolve the system for real workloads while keeping the current scope focused.
 
 Update this document and the [Turkish version](IMPROVEMENTS_TR.md) together whenever an improvement changes.
 
 ## 1. Baseline approach
 
-The baseline uses Go, `net/http`, PostgreSQL, pgx, transactional row locks, striped locking within a single instance, and a bounded in-process SSE hub. The challenge requires persistent device data, enforcement of domain invariants, and post-commit notifications. Recovery of notifications missed during a disconnect or restart is optional.
+The baseline uses Go, `net/http`, PostgreSQL, pgx, transactional row locks, striped locking within a single instance, and a bounded in-process SSE hub. The service persists device data, enforces domain invariants, and publishes post-commit notifications. The current stream does not recover notifications missed during a disconnect or restart.
 
 Use this document as a future-work reference. Complete and verify the engineering specification's acceptance criteria before selecting proposals for implementation. Inspect the actual code before reporting a proposed improvement as a current limitation.
 
@@ -105,7 +105,7 @@ Reconcile ambiguous commit outcomes through the idempotency record or a GET. PUT
 
 ### I07 — Transactional outbox
 
-The baseline can lose an event if the process exits between database commit and local publish. Preventing loss of committed events would add a reliability guarantee beyond the challenge.
+The baseline can lose an event if the process exits between database commit and local publish. Preventing loss of committed events would add a new reliability guarantee.
 
 Write the device update and outbox entry in the same PostgreSQL transaction. Include an event ID, device ID, previous and new states, device version or state sequence, occurrence time, and delivery metadata. A rollback discards both writes. After commit, a worker reads pending entries, publishes to a broker or another delivery layer, and marks each published record as delivered.
 
@@ -173,7 +173,7 @@ State notifications are best-effort and may omit name or brand changes and delet
 
 ### I15 — Lifecycle, soft deletion, and database invariants
 
-Extend the state transition policy when a product requirement calls for it. The challenge allows transitions between valid states. Each new state or transition rule changes the domain contract. Design soft deletion, restore, retention, and uniqueness together. Exclude soft-deleted devices from default GET and list results, and enforce the deletion restriction for in-use devices on soft deletes.
+Extend the state transition policy when a product requirement calls for it. The current API allows transitions between valid states. Each new state or transition rule changes the domain contract. Design soft deletion, restore, retention, and uniqueness together. Exclude soft-deleted devices from default GET and list results, and enforce the deletion restriction for in-use devices on soft deletes.
 
 If other applications write directly to the database, add a second line of defense for immutable `created_at` and rules that depend on old and new state. A PostgreSQL trigger or controlled write procedure can enforce these rules. A CHECK constraint cannot compare the old row. Duplicated policy can drift, so prefer a single authorized writer with restricted database privileges where possible. If triggers are added, test agreement between application and database policies.
 
@@ -215,7 +215,7 @@ Measure first, identify the bottleneck, make a small change, rerun the same work
 
 | Phase | Scope | Entry condition |
 |---|---|---|
-| 0 — Challenge | Engineering specification baseline | Mandatory criteria and test evidence |
+| 0 — Baseline | Current API and persistence guarantees | Existing behavior covered by tests |
 | 1 — Production hardening | Auth, rate limits, metrics, backup, deployment, load tests | External access and operations |
 | 2 — API maturity | ETags, idempotency, audit | Data growth, concurrent clients, or retries |
 | 3 — Reliability | Outbox, durable transport, deduplication | Losing committed events is unacceptable |
@@ -223,31 +223,3 @@ Measure first, identify the bottleneck, make a small change, rerun the same work
 | 5 — Advanced delivery | Replay, snapshot and cursor consistency, client acknowledgements if needed | Offline clients need event history |
 
 Choose phases based on requirements. HA alone may call for multi-instance fanout without durable replay. Audit or idempotency can move earlier when needed. Preserve the API contract, domain invariants, and test suite throughout.
-
-## 11. Interview discussion
-
-> I intentionally kept the implementation small: a single Go service, PostgreSQL transactions, and an in-process SSE hub. The core challenge is correctness under concurrent mutations and publishing notifications only after a successful commit. The specification does not require recovery of missed notifications, so introducing a durable broker or transactional outbox would add complexity without satisfying an additional mandatory requirement. If this service were exposed to production traffic, I would first harden access control, observability, resource limits, database recovery and deployment. If notification loss became unacceptable, I would introduce a transactional outbox and an appropriate event transport, with explicit ordering, deduplication and replay semantics where required.
-
-Use past tense only for work that has been implemented and verified. Describe the rest as planned work.
-
-| Follow-up question | Answer |
-|---|---|
-| Why skip Kafka initially? | Replay is optional, and a broker adds operating costs and scope. |
-| What if the process crashes after commit? | The baseline can lose the event. An outbox supports durable relay. |
-| How would you scale horizontally? | Keep database enforcement and add shared event transport with fanout to every gateway. |
-| Does an outbox guarantee exactly-once delivery? | Duplicates are possible, so consumers need idempotency. |
-| How do you prevent stale client writes? | Use versions with ETag and `If-Match`, and keep the database transaction. |
-| How do you handle a million devices? | Measure the workload, use keyset pagination and suitable indexes, and bound resource usage. |
-| How do you demonstrate production readiness? | Use test results, metrics, restore drills, load tests, and failure tests. |
-
-## 12. Agent handoff and delivery
-
-1. Use this document as a reference for future work and preserve the baseline scope.
-2. Inspect the implementation before reporting a proposal as a confirmed gap.
-3. Add features beyond the challenge only when a concrete requirement justifies them.
-4. Summarize the actual limitations and the three to five most relevant improvements in the README.
-5. Label implemented, verified, proposed, and out-of-scope work explicitly.
-6. Write delivery documentation in English. Publish internal planning material when appropriate.
-7. For a selected improvement, define its trigger, acceptance criteria, compatibility, and failure behavior before implementation and verification.
-
-System maturity comes from clear guarantees, controlled failure behavior, measurable performance, and operability. A small solution fits the challenge, and the architecture can evolve as production needs change.

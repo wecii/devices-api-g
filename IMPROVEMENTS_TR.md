@@ -2,13 +2,13 @@
 
 **Durum:** Öneri / future work — uygulanmış özellikler değildir.  
 **Referans:** Devices API Engineering Specification & Implementation Plan v1.0.  
-**Amaç:** Challenge kapsamını büyütmeden, gerçek kullanım koşullarında sistemi hangi gerekçelerle ve hangi sırada geliştireceğimizi tanımlamak.
+**Amaç:** Mevcut kapsamı büyütmeden, gerçek kullanım koşullarında sistemi hangi gerekçelerle ve hangi sırada geliştireceğimizi tanımlamak.
 
 Bir iyileştirme değiştiğinde bu belgeyi ve [İngilizce sürümünü](IMPROVEMENTS.md) birlikte güncelleyin.
 
 ## 1. Temel yaklaşım
 
-Mevcut baseline Go, net/http, PostgreSQL, pgx, transaction içi row locking, tek instance üzerinde striped locking ve process içi bounded SSE event hub kullanır. Bu yaklaşım challenge için bilinçli olarak küçük tutulmuştur. Kalıcı cihaz verisi, domain invariant'ları ve commit sonrası notification zorunludur; disconnect veya restart sonrası kaçırılan notification'ların recovery'si zorunlu değildir.
+Mevcut baseline Go, net/http, PostgreSQL, pgx, transaction içi row locking, tek instance üzerinde striped locking ve process içi bounded SSE event hub kullanır. Servis cihaz verisini kalıcı olarak saklar, domain invariant'larını uygular ve commit sonrası bildirim yayınlar. Mevcut akış, bağlantı kesildiğinde veya process yeniden başladığında kaçırılan bildirimleri geri getirmez.
 
 Bu belge baseline'ın yerine geçmez. Geliştirme agent'ı buradaki önerileri otomatik olarak implementasyon backlog'una almamalıdır. Önce ENGINEERING.md kapsamındaki tüm acceptance criteria tamamlanmalı ve doğrulanmalıdır. Gerçek kod incelenmeden aşağıdaki sınırlılıkların mevcut implementasyonda kesin olarak bulunduğu varsayılmamalıdır.
 
@@ -33,7 +33,7 @@ Her öneri bir probleme karşılık gelir. Kafka, Redis, Kubernetes veya microse
 | I14 | Subscription filtreleme | P3 | Çok sayıda ilgisiz event | Düşük-orta |
 | I15 | Domain lifecycle ve soft delete | P3 | Yeni iş kuralları | Orta |
 
-P1: ilgili production koşulu oluştuğunda öncelikli. P2: yeni reliability veya scale contract'ı gerektiren gelişim. P3: ürün ihtiyacına bağlı. Bunlar challenge acceptance öncelikleri değildir.
+P1: ilgili production koşulu oluştuğunda öncelikli. P2: yeni reliability veya scale contract'ı gerektiren gelişim. P3: ürün ihtiyacına bağlı.
 
 ## 3. Güvenlik ve erişim kontrolü
 
@@ -105,7 +105,7 @@ Commit outcome belirsizliğinde kör retry yerine idempotency kaydı veya GET il
 
 ### I07 — Transactional outbox
 
-**Problem:** Baseline DB commit ile process içi publish arasında crash window bırakır. Challenge recovery istemediği için bu bilinçli kabul edilmiştir. Production'da commit edilmiş state değişikliğinin event'i kaybolmamalıysa contract değişir.
+**Problem:** Baseline DB commit ile process içi publish arasında crash window bırakır. Mevcut teslim garantisi best effort ile sınırlıdır. Production'da commit edilmiş state değişikliğinin event'i kaybolmamalıysa contract değişir.
 
 **Öneri:** Device update ve outbox insert aynı PostgreSQL transaction içinde gerçekleşir. Outbox kaydı eventId, deviceId, previousState, newState, deviceVersion/stateSequence, occurredAt ve delivery metadata içerir. Rollback her iki kaydı da geri alır. Commit sonrası worker pending kayıtları okuyup broker'a veya tanımlanmış delivery katmanına yayınlar. Başarılı publish sonrası kayıt delivered olarak işaretlenir.
 
@@ -173,7 +173,7 @@ State notification bir audit log değildir. Notification best-effort olabilir ve
 
 ### I15 — Lifecycle, soft delete ve DB-level invariants
 
-Yeni ürün gereksinimi varsa state transition policy genişletilebilir; mevcut challenge tüm geçerli state geçişlerini yasaklamaz. Yeni state veya geçiş kuralı eklemek domain contract değişikliğidir. Soft delete, restore, retention ve uniqueness davranışı birlikte tasarlanmalıdır. Soft delete varsayılan GET/list sonuçlarında görünmemeli; in-use cihazı silme yasağı soft delete ile aşılamamalıdır.
+Yeni ürün gereksinimi varsa state transition policy genişletilebilir; mevcut API geçerli state değerleri arasında geçişe izin verir. Yeni state veya geçiş kuralı eklemek domain contract değişikliğidir. Soft delete, restore, retention ve uniqueness davranışı birlikte tasarlanmalıdır. Soft delete varsayılan GET/list sonuçlarında görünmemeli; in-use cihazı silme yasağı soft delete ile aşılamamalıdır.
 
 Başka uygulamalar doğrudan DB'ye yazacaksa application validation tek başına yeterli olmayabilir. Immutable created_at ve old/new state'e bağlı update/delete kuralları PostgreSQL trigger veya kontrollü write procedure ile ikinci savunma katmanına alınabilir. CHECK constraint eski satırı karşılaştırmaz. Domain kurallarını iki yerde tutmanın drift maliyeti vardır; mümkünse tek yetkili writer ve restricted DB privileges tercih edilir. Trigger eklenirse application ve DB policy uyumu test edilmelidir.
 
@@ -215,7 +215,7 @@ Performans optimizasyonu sırası: ölç → bottleneck belirle → küçük de�
 
 | Aşama | İçerik | Geçiş koşulu |
 |---|---|---|
-| 0 — Challenge | ENGINEERING.md baseline | Tüm zorunlu kriterler ve test kanıtları |
+| 0 — Baseline | Mevcut API ve kalıcılık garantileri | Testlerle kapsanan mevcut davranış |
 | 1 — Production hardening | Auth, rate limit, metrics, backup, deployment, load test | Dış erişim ve işletim ihtiyacı |
 | 2 — API maturity | ETag, idempotency, audit | Veri büyümesi, concurrent client veya retry ihtiyacı |
 | 3 — Reliability | Outbox, durable transport, deduplication | Commit edilmiş event kaybı kabul edilemez |
@@ -223,33 +223,3 @@ Performans optimizasyonu sırası: ölç → bottleneck belirle → küçük de�
 | 5 — Advanced delivery | Replay, snapshot/cursor consistency, client ack gerekirse | Offline client'ın event geçmişi zorunlu |
 
 Aşamalar katı takvim değildir. Örneğin sadece HA gerekiyorsa durable replay olmadan multi-instance fanout seçilebilir. Audit veya idempotency ihtiyacı varsa daha erken yapılabilir. Her aşamada mevcut API contract, domain invariant'ları ve test suite korunur.
-
-## 11. Mülakatta nasıl anlatırım?
-
-> I intentionally kept the implementation small: a single Go service, PostgreSQL transactions, and an in-process SSE hub. The core challenge is correctness under concurrent mutations and publishing notifications only after a successful commit. The specification does not require recovery of missed notifications, so introducing a durable broker or transactional outbox would add complexity without satisfying an additional mandatory requirement. If this service were exposed to production traffic, I would first harden access control, observability, resource limits, database recovery and deployment. If notification loss became unacceptable, I would introduce a transactional outbox and an appropriate event transport, with explicit ordering, deduplication and replay semantics where required.
-
-Bu metin ancak baseline gerçekten uygulanmış ve doğrulanmışsa geçmiş zamanla kullanılmalıdır. Aksi halde planned approach olarak anlatılmalıdır.
-
-**Olası follow-up soruları:**
-
-| Soru | Cevabın özü |
-|---|---|
-| Why not Kafka from day one? | Replay zorunlu değil; operasyonel maliyet ve scope. |
-| What if the process crashes after commit? | Baseline event kaybedebilir; outbox ile durable relay. |
-| How would you scale horizontally? | DB invariant'ları korunur; shared event transport ve gateway fanout gerekir. |
-| Does outbox guarantee exactly once? | Hayır; duplicate mümkündür, idempotent consumer gerekir. |
-| How do you prevent stale client writes? | Version + ETag/If-Match; DB transaction korunur. |
-| How do you handle a million devices? | Ölçüm, keyset pagination, uygun index ve bounded resources. |
-| How do you prove production readiness? | Gerçek test, metrics, restore drill, load ve failure evidence. |
-
-## 12. Agent handoff ve teslimat kuralları
-
-1. Bu dosyayı future-work reference olarak kullan; baseline kapsamını değiştirme.
-2. Mevcut implementasyonu incelemeden hiçbir öneriyi kesin eksiklik olarak raporlama.
-3. Challenge için gerekli olmayan özellikleri sırf değerlendirme kriterinde production readiness geçtiği için ekleme.
-4. README'de yalnızca gerçekten mevcut sınırlılıkları ve en anlamlı 3–5 future improvement'ı özetle.
-5. Uygulanmış, test edilmiş, önerilmiş ve kapsam dışı işleri ayrı etiketle.
-6. Teslimat dokümantasyonu İngilizce olsun; internal planın tamamını public repository'ye taşımak zorunlu değildir.
-7. Yeni bir improvement seçilirse önce trigger, acceptance criteria, compatibility ve failure semantics belirle; sonra implementasyon ve verification yap.
-
-**Sonuç:** Sistemin olgunluğu kullanılan teknoloji sayısıyla değil, açıkça tanımlanmış garantiler, kontrollü failure davranışı, ölçülebilir performans ve işletilebilirlikle artar. Challenge için küçük çözüm doğru olabilir; production ihtiyaçları değiştiğinde mimari de gerekçeli olarak evrilmelidir.
