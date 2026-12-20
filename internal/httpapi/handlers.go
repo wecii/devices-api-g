@@ -113,10 +113,13 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		bad.write(w)
 		return
 	}
-	d, err := a.service.Create(r.Context(), changes)
+	d, brandCreated, err := a.service.Create(r.Context(), changes)
 	if err != nil {
 		a.writeError(w, r, err)
 		return
+	}
+	if brandCreated {
+		a.publishBrandsChanged()
 	}
 	w.Header().Set("Location", "/devices/"+d.ID)
 	writeJSON(w, 201, response(d))

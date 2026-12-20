@@ -29,21 +29,46 @@ func New(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
-func (r *Repository) Create(ctx context.Context, d device.Device) (device.Device, error) {
+func (r *Repository) Create(ctx context.Context, d device.Device) (device.Device, bool, error) {
 	var created device.Device
+	var brandCreated bool
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		brandID, err := lockActiveBrandID(ctx, tx, d.Brand)
+		brandID, madeBrand, err := ensureActiveBrand(ctx, tx, d.Brand)
 		if err != nil {
 			return err
 		}
 		created, err = scan(tx.QueryRow(ctx, "INSERT INTO devices (id, name, brand_id, state) VALUES ($1, $2, $3, $4) RETURNING "+mutationColumns,
 			d.ID, d.Name, brandID, d.State))
+		brandCreated = madeBrand
 		return err
 	})
 	if err != nil {
-		return device.Device{}, dbError(err)
+		return device.Device{}, false, dbError(err)
 	}
-	return created, nil
+	return created, brandCreated, nil
+}
+
+// ensureActiveBrand returns the ID of the active brand with the given name, creating it
+// when absent. The partial unique index serializes concurrent creators: the loser of an
+// insert race waits for the winner's transaction, then locks the committed row. A brand
+// that was renamed or deleted between the insert and the lookup triggers another round.
+func ensureActiveBrand(ctx context.Context, tx pgx.Tx, name string) (id int64, created bool, err error) {
+	const insert = "INSERT INTO brands (name) VALUES ($1) ON CONFLICT (name) WHERE deleted_at IS NULL DO NOTHING RETURNING id"
+	for range 5 {
+		err = tx.QueryRow(ctx, insert, name).Scan(&id)
+		if err == nil {
+			// The uncommitted row is invisible to other transactions until commit.
+			return id, true, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return 0, false, dbError(err)
+		}
+		id, err = lockActiveBrandID(ctx, tx, name)
+		if !errors.Is(err, device.ErrUnknownDeviceBrand) {
+			return id, false, err
+		}
+	}
+	return 0, false, fmt.Errorf("%w: brand %q changed concurrently", device.ErrUnavailable, name)
 }
 
 func lockActiveBrandID(ctx context.Context, tx pgx.Tx, name string) (int64, error) {

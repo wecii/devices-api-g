@@ -310,6 +310,9 @@ function showEditor(device = null, create = false) {
   byId("save").textContent = create ? "Create device" : "Save (PATCH)";
   for (const id of ["put", "delete"]) byId(id).hidden = !device;
   editor.reset();
+  // POST /devices creates a missing brand; PUT and PATCH require an existing one.
+  byId("new-brand-label").hidden = !create;
+  editor.elements.brand.required = !create;
   selectEditorBrand(device?.brand ?? "");
   if (device) {
     editor.elements.name.value = device.name;
@@ -476,6 +479,12 @@ editor.addEventListener("submit", event => {
   if (busy || editor.hidden) return;
   const method = selected ? (event.submitter?.value || "PATCH") : "POST";
   const body = Object.fromEntries(fields.map(field => [field, editor.elements[field].value]));
+  const newBrand = editor.elements.newBrand.value.trim();
+  if (!selected && newBrand) body.brand = newBrand;
+  if (!selected && !body.brand) {
+    feedback("Choose a brand or enter a new brand name.", "bad");
+    return;
+  }
   if (method === "PATCH") {
     for (const field of fields) {
       if (body[field] === selected[field]) delete body[field];
@@ -485,7 +494,7 @@ editor.addEventListener("submit", event => {
       return;
     }
   }
-  if ("brand" in body && editor.elements.brand.selectedOptions[0]?.hasAttribute("data-unavailable")) {
+  if ("brand" in body && !(newBrand && !selected) && editor.elements.brand.selectedOptions[0]?.hasAttribute("data-unavailable")) {
     feedback("Choose an available brand before saving.", "bad");
     return;
   }
@@ -494,7 +503,7 @@ editor.addEventListener("submit", event => {
     const device = await request(method, path, body);
     showEditor(device);
     feedback(method === "POST" ? "Device created." : "Device updated.");
-    refreshInventory();
+    refreshInventory(true);
   });
 });
 byId("delete").addEventListener("click", () => {
@@ -512,7 +521,7 @@ byId("new-device").addEventListener("click", async () => {
     await loadBrands();
     showEditor(null, true);
     if (editor.elements.brand.options.length === 1) {
-      feedback("Create a brand or load test data to add a device.");
+      feedback("No brands yet. Enter a new brand name to create one with the device.");
     }
   });
   editor.elements.name.focus();
@@ -551,6 +560,7 @@ brandForm.addEventListener("submit", event => {
     const body = { name: brandName.value };
     if (id) {
       const brand = await request("PATCH", `/brands/${id}`, body);
+      if (brand === null) return "Brand name is unchanged.";
       brandName.value = brand.name;
       await refreshInventory(true);
       return `Brand “${brand.name}” updated.`;
@@ -579,13 +589,7 @@ byId("load-test-data").addEventListener("click", () => deviceAction(async () => 
   let created = 0;
   feedback("Loading test data…");
   try {
-    for (const brand of brands) {
-      try {
-        await request("POST", "/brands", { name: brand });
-      } catch (error) {
-        if (error.code !== "brand_already_exists") throw error;
-      }
-    }
+    // POST /devices creates each missing brand, so no separate brand requests are needed.
     for (const brand of brands) {
       for (const [index, name] of names.entries()) {
         await request("POST", "/devices", {
@@ -630,19 +634,22 @@ async function observeConcurrencyRequest(results, label, method, path, body) {
 
 async function testBrandDeleteRace(brand, observe) {
   const brandPath = `/brands/${brand.id}`;
+  // Either the device wins (the brand stays and the delete gets 409), or the delete wins and
+  // POST /devices recreates the brand name as a new record. Both outcomes keep the data consistent.
   const [creation, deletion] = await Promise.all([
     observe("POST device", "POST", "/devices", { name: "Concurrency test device", brand: brand.name, state: "available" }),
     observe("DELETE brand", "DELETE", brandPath)
   ]);
   const finalBrand = await observe("GET final brand", "GET", brandPath);
-  if (creation.status === 201 && creation.value?.id) {
-    const finalDevice = await observe("GET final device", "GET", devicePath(creation.value.id));
-    return deletion.status === 409 && deletion.error?.code === "brand_referenced" &&
-      finalBrand.status === 200 && finalBrand.value?.id === brand.id &&
-      finalDevice.status === 200 && finalDevice.value?.brand === brand.name;
+  if (creation.status !== 201 || !creation.value?.id) return false;
+  const finalDevice = await observe("GET final device", "GET", devicePath(creation.value.id));
+  if (finalDevice.status !== 200 || finalDevice.value?.brand !== brand.name) return false;
+  if (deletion.status === 409) {
+    return deletion.error?.code === "brand_referenced" && finalBrand.status === 200 && finalBrand.value?.id === brand.id;
   }
-  return deletion.status === 204 && creation.status === 422 &&
-    creation.error?.code === "unknown_device_brand" && finalBrand.status === 404;
+  const brands = await observe("GET brands", "GET", "/brands");
+  const recreated = brands.value?.find(({ name }) => name === brand.name);
+  return deletion.status === 204 && finalBrand.status === 404 && Boolean(recreated) && recreated.id !== brand.id;
 }
 
 const concurrencyForm = byId("concurrency-form");

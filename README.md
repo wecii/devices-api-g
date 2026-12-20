@@ -39,20 +39,18 @@ To stop the stack and keep local data, run `docker compose down`.
 
 ## Create a device
 
-In the Device Console, open **New device**. With an empty brand catalog, the required **Brand** field shows **No brands available** and the form blocks submission. Enter a name in **Brands** and select **Create brand**. The new brand appears in the device form and inventory filters. **Load test data** populates both the catalog and inventory with sample data.
+In the Device Console, open **New device**. Choose an existing brand, or type a name in **Or new brand** to create the brand together with the device. The new brand appears in the device form and inventory filters. **Load test data** populates both the catalog and inventory with sample data.
 
-For example, on an empty database:
+For example, on an empty database a single request creates the brand and the device:
 
 ```sh
-curl -fsS http://localhost:8080/brands -H 'Content-Type: application/json' \
-  -d '{"name":"Acme"}'
 curl -fsS http://localhost:8080/devices -H 'Content-Type: application/json' \
   -d '{"name":"Router A","brand":"Acme","state":"available"}'
 ```
 
-Device creation and updates use an active brand name from `GET /brands`. A valid write with an unknown or deleted brand name returns `422 Unprocessable Entity` with code `unknown_device_brand`.
+`POST /devices` reuses the active brand with the requested name or creates it in the same transaction. If the device cannot be created, no brand is left behind. A newly created brand is announced with a `brands.changed` event after commit. A soft-deleted brand is never resurrected: its name gets a new record. `PUT` and `PATCH` on a device still require an active brand name from `GET /brands`. A valid write with an unknown or deleted brand name returns `422 Unprocessable Entity` with code `unknown_device_brand`.
 
-Select an existing brand in **Brands** to rename it or delete it. A brand linked to an in-use device cannot be renamed. Active device references block brand deletion. A soft-deleted device keeps its brand ID, and the brand can be soft-deleted once no active device references it.
+Select an existing brand in **Brands** to rename it or delete it. A brand linked to an in-use device cannot be renamed, but renaming a brand to its current name returns `202 Accepted` with an empty body and changes nothing. Active device references block brand deletion. A soft-deleted device keeps its brand ID, and the brand can be soft-deleted once no active device references it.
 
 Use **Concurrency test** in the Device Console to send simultaneous requests against a new test device. It shows each outcome and checks the final state. Test records remain available for inspection.
 

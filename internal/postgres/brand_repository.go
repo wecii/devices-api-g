@@ -37,6 +37,11 @@ func (r *Repository) UpdateBrand(ctx context.Context, id int64, name string) (de
 		if err != nil {
 			return err
 		}
+		if current.Name == name {
+			// A no-op must not depend on, or modify, anything else.
+			updated = current
+			return nil
+		}
 		// Read after acquiring the lock so device writes that held it are visible.
 		var inUse bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM devices WHERE brand_id = $1 AND state = 'in-use' AND deleted_at IS NULL)", id).Scan(&inUse); err != nil {
@@ -44,10 +49,6 @@ func (r *Repository) UpdateBrand(ctx context.Context, id int64, name string) (de
 		}
 		if inUse {
 			return device.ErrBrandInUse
-		}
-		if current.Name == name {
-			updated = current
-			return nil
 		}
 		updated, err = scanBrand(tx.QueryRow(ctx, "UPDATE brands SET name = $2, updated_at = statement_timestamp() WHERE id = $1 RETURNING id, name", id, name))
 		changed = err == nil

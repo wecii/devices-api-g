@@ -21,7 +21,7 @@ func TestConcurrentCreatesShareBrand(t *testing.T) {
 	for _, id := range []string{"00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"} {
 		go func() {
 			<-start
-			_, err := repo.Create(ctx, device.Device{ID: id, Name: "Router", Brand: "Acme", State: device.Available})
+			_, _, err := repo.Create(ctx, device.Device{ID: id, Name: "Router", Brand: "Acme", State: device.Available})
 			results <- err
 		}()
 	}
@@ -38,20 +38,15 @@ func TestConcurrentCreatesShareBrand(t *testing.T) {
 	}
 }
 
-func TestDeviceWritesRejectUnknownBrand(t *testing.T) {
+func TestDeviceUpdateRejectsUnknownBrand(t *testing.T) {
 	pool := testdb.Open(t)
 	testdb.SeedBrands(t, pool, "Acme")
 	repo := postgres.New(pool)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	d := device.Device{ID: "00000000-0000-0000-0000-000000000001", Name: "Router", Brand: "Acme", State: device.Available}
-	if _, err := repo.Create(ctx, d); err != nil {
+	if _, _, err := repo.Create(ctx, d); err != nil {
 		t.Fatal(err)
-	}
-	d.ID = "00000000-0000-0000-0000-000000000002"
-	d.Brand = "Other"
-	if _, err := repo.Create(ctx, d); !errors.Is(err, device.ErrUnknownDeviceBrand) {
-		t.Fatalf("create with unknown brand: %v", err)
 	}
 	const originalID = "00000000-0000-0000-0000-000000000001"
 	if _, err := repo.Update(ctx, originalID, func(current device.Device) (device.Device, error) {
@@ -62,7 +57,7 @@ func TestDeviceWritesRejectUnknownBrand(t *testing.T) {
 	}
 	var count int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM brands").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("brands = %d, error = %v", count, err)
+		t.Fatalf("update must not create brands: count = %d, error = %v", count, err)
 	}
 	got, err := repo.Get(ctx, originalID)
 	if err != nil || got.Brand != "Acme" {
@@ -100,7 +95,7 @@ func TestBrandRepository(t *testing.T) {
 	}
 
 	d := device.Device{ID: "00000000-0000-0000-0000-000000000001", Name: "Router", Brand: updated.Name, State: device.Available}
-	if _, err := repo.Create(ctx, d); err != nil {
+	if _, _, err := repo.Create(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.DeleteBrand(ctx, first.ID); !errors.Is(err, device.ErrBrandReferenced) {
@@ -140,7 +135,7 @@ func TestBrandRenameChecksStateAfterLockWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := repo.Create(ctx, device.Device{
+	d, _, err := repo.Create(ctx, device.Device{
 		ID: "00000000-0000-0000-0000-000000000001", Name: "Router",
 		Brand: brand.Name, State: device.Available,
 	})
@@ -183,7 +178,7 @@ func TestDeviceUpdateRejectsOldBrandNameAfterRename(t *testing.T) {
 	defer cancel()
 
 	name, brand, available := "Router", "Acme", device.Available
-	d, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+	d, _, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +228,7 @@ func TestBrandDeleteChecksCommittedActiveReferences(t *testing.T) {
 			}
 			const id = "00000000-0000-4000-8000-000000000001"
 			if !active {
-				if _, err := repo.Create(ctx, device.Device{
+				if _, _, err := repo.Create(ctx, device.Device{
 					ID: id, Name: "Router", Brand: brand.Name, State: device.Available,
 				}); err != nil {
 					t.Fatal(err)
@@ -282,7 +277,7 @@ func TestBrandDeleteChecksCommittedActiveReferences(t *testing.T) {
 	}
 }
 
-func TestDeviceCreateRejectsBrandDeletedWhileWaiting(t *testing.T) {
+func TestDeviceCreateAfterBrandDeletedWhileWaitingUsesNewBrand(t *testing.T) {
 	pool := testdb.Open(t)
 	repo := postgres.New(pool)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -305,19 +300,29 @@ func TestDeviceCreateRejectsBrandDeletedWhileWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := make(chan error, 1)
+	type outcome struct {
+		created bool
+		err     error
+	}
+	result := make(chan outcome, 1)
 	go func() {
-		_, err := repo.Create(ctx, device.Device{
+		_, created, err := repo.Create(ctx, device.Device{
 			ID: "00000000-0000-4000-8000-000000000001", Name: "Router",
 			Brand: brand.Name, State: device.Available,
 		})
-		result <- err
+		result <- outcome{created, err}
 	}()
-	waitForRowLock(ctx, t, pool, tx, result)
+	waitForRowLock(ctx, t, pool, tx, nil)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-result; !errors.Is(err, device.ErrUnknownDeviceBrand) {
-		t.Fatalf("create device returned %v, want %v", err, device.ErrUnknownDeviceBrand)
+	if got := <-result; got.err != nil || !got.created {
+		t.Fatalf("create device = created %v, error %v; want a new brand", got.created, got.err)
+	}
+	var oldActive, newActive int
+	err = pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE id = $1 AND deleted_at IS NULL),
+		count(*) FILTER (WHERE id <> $1 AND deleted_at IS NULL AND name = 'Acme') FROM brands`, brand.ID).Scan(&oldActive, &newActive)
+	if err != nil || oldActive != 0 || newActive != 1 {
+		t.Fatalf("resurrected = %d, new active = %d, error = %v", oldActive, newActive, err)
 	}
 }

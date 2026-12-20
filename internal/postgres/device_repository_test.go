@@ -78,7 +78,7 @@ func TestConcurrentMutations(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			original, err := first.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+			original, _, err := first.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +110,7 @@ func TestUpdateReadsCommittedLockedRow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	name, brand, available := "Router", "Acme", device.Available
-	d, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+	d, _, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestSoftDeleteWaitsForLockedRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			d, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+			d, _, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +227,7 @@ func TestBrandAndDeviceTimestamps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := repo.Create(ctx, device.Device{
+	created, _, err := repo.Create(ctx, device.Device{
 		ID: "00000000-0000-4000-8000-000000000001", Name: "Router",
 		Brand: brand.Name, State: device.Available,
 	})

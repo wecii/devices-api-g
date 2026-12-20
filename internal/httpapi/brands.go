@@ -85,6 +85,11 @@ func (a *API) brandItem(w http.ResponseWriter, r *http.Request) {
 	if changed {
 		a.publishBrandsChanged()
 	}
+	if !changed && (r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		// Renaming a brand to its current name is accepted without a write or event.
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
 	if r.Method == http.MethodDelete {
 		w.WriteHeader(http.StatusNoContent)
 		return

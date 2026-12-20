@@ -193,7 +193,7 @@ func TestConcurrentCommittedEventChain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	name, brand, initial := "Router", "Acme", device.Available
-	d, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &initial})
+	d, _, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &initial})
 	if err != nil {
 		t.Fatal(err)
 	}

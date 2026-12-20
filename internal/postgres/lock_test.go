@@ -18,7 +18,7 @@ func TestUpdateAfterBlockingTransactionRollsBack(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	name, brand, available := "Router", "Acme", device.Available
-	d, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+	d, _, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestCanceledUpdateWaitingForRowLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	name, brand, available := "Router", "Acme", device.Available
-	d, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
+	d, _, err := service.Create(ctx, device.Changes{Name: &name, Brand: &brand, State: &available})
 	if err != nil {
 		t.Fatal(err)
 	}

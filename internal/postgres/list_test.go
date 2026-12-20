@@ -24,7 +24,7 @@ func TestListFiltersAndPagination(t *testing.T) {
 		{ID: "00000000-0000-0000-0000-000000000003", Name: "Bridge", Brand: "Other", State: device.Available},
 		{ID: "00000000-0000-0000-0000-000000000004", Name: "Deleted", Brand: "Acme", State: device.Available},
 	} {
-		created, err := repo.Create(ctx, d)
+		created, _, err := repo.Create(ctx, d)
 		if err != nil {
 			t.Fatal(err)
 		}
