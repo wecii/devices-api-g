@@ -38,7 +38,7 @@ func TestConcurrentCreatesShareBrand(t *testing.T) {
 	}
 }
 
-func TestDeviceUpdateRejectsUnknownBrand(t *testing.T) {
+func TestDeviceUpdateCreatesMissingBrand(t *testing.T) {
 	pool := testdb.Open(t)
 	testdb.SeedBrands(t, pool, "Acme")
 	repo := postgres.New(pool)
@@ -49,18 +49,18 @@ func TestDeviceUpdateRejectsUnknownBrand(t *testing.T) {
 		t.Fatal(err)
 	}
 	const originalID = "00000000-0000-0000-0000-000000000001"
-	if _, err := repo.Update(ctx, originalID, func(current device.Device) (device.Device, error) {
+	if _, created, err := repo.Update(ctx, originalID, func(current device.Device) (device.Device, error) {
 		current.Brand = "Other"
 		return current, nil
-	}); !errors.Is(err, device.ErrUnknownDeviceBrand) {
-		t.Fatalf("update with unknown brand: %v", err)
+	}); err != nil || !created {
+		t.Fatalf("update with new brand: created = %v, error = %v", created, err)
 	}
 	var count int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM brands").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("update must not create brands: count = %d, error = %v", count, err)
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM brands").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("update must create a brand: count = %d, error = %v", count, err)
 	}
 	got, err := repo.Get(ctx, originalID)
-	if err != nil || got.Brand != "Acme" {
+	if err != nil || got.Brand != "Other" {
 		t.Fatalf("device = %+v, error = %v", got, err)
 	}
 }
@@ -169,7 +169,7 @@ func TestBrandRenameChecksStateAfterLockWait(t *testing.T) {
 	}
 }
 
-func TestDeviceUpdateRejectsOldBrandNameAfterRename(t *testing.T) {
+func TestDeviceUpdateRecreatesOldBrandNameAfterRename(t *testing.T) {
 	pool := testdb.Open(t)
 	testdb.SeedBrands(t, pool, "Acme")
 	repo := postgres.New(pool)
@@ -194,18 +194,18 @@ func TestDeviceUpdateRejectsOldBrandNameAfterRename(t *testing.T) {
 	result := make(chan error, 1)
 	inUse := device.InUse
 	go func() {
-		_, err := service.Update(ctx, d.ID, device.Changes{Brand: &brand, State: &inUse})
+		_, _, err := service.Update(ctx, d.ID, device.Changes{Brand: &brand, State: &inUse})
 		result <- err
 	}()
 	waitForRowLock(ctx, t, pool, tx, result)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-result; !errors.Is(err, device.ErrUnknownDeviceBrand) {
+	if err := <-result; err != nil {
 		t.Fatalf("update with old brand name: %v", err)
 	}
 	persisted, err := repo.Get(ctx, d.ID)
-	if err != nil || persisted.Brand != "Beta" || persisted.State != available {
+	if err != nil || persisted.Brand != "Acme" || persisted.State != inUse {
 		t.Fatalf("persisted device = %+v, error = %v", persisted, err)
 	}
 }

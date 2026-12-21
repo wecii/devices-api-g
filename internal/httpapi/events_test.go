@@ -202,7 +202,7 @@ func TestConcurrentCommittedEventChain(t *testing.T) {
 	for _, state := range []device.State{device.InUse, device.Inactive} {
 		go func() {
 			<-start
-			_, err := service.Update(ctx, d.ID, device.Changes{State: &state})
+			_, _, err := service.Update(ctx, d.ID, device.Changes{State: &state})
 			results <- err
 		}()
 	}
@@ -234,7 +234,7 @@ func TestConcurrentCommittedEventChain(t *testing.T) {
 	if err != nil || stored.State != previous {
 		t.Fatalf("stored state %q differs from last event %q: %v", stored.State, previous, err)
 	}
-	if _, err := service.Update(ctx, d.ID, device.Changes{State: &initial}); err != nil {
+	if _, _, err := service.Update(ctx, d.ID, device.Changes{State: &initial}); err != nil {
 		t.Fatal(err)
 	}
 	select {

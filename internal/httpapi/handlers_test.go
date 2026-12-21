@@ -350,3 +350,17 @@ func TestDevicePagination(t *testing.T) {
 	})
 
 }
+
+func TestDeviceMutationRequestTimeout(t *testing.T) {
+	// A nil repository ensures an expired request returns before database access.
+	handler := New(device.NewService(nil, nil), nil, nil, slog.Default()).Handler()
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPatch, "/devices/"+uuid.NewString(), strings.NewReader(`{"state":"in-use"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req.WithContext(ctx))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"request_timeout"`) {
+		t.Fatalf("timeout response: %d %s", rec.Code, rec.Body)
+	}
+}

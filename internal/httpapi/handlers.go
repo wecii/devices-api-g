@@ -237,10 +237,13 @@ func (a *API) update(w http.ResponseWriter, r *http.Request) {
 		bad.write(w)
 		return
 	}
-	d, err := a.service.Update(r.Context(), id, changes)
+	d, brandCreated, err := a.service.Update(r.Context(), id, changes)
 	if err != nil {
 		a.writeError(w, r, err)
 		return
+	}
+	if brandCreated {
+		a.publishBrandsChanged()
 	}
 	writeJSON(w, 200, response(d))
 }

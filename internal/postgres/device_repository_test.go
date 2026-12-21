@@ -24,7 +24,7 @@ func TestConcurrentMutations(t *testing.T) {
 
 	update := func(service *device.Service, changes device.Changes) func(context.Context, string) error {
 		return func(ctx context.Context, id string) error {
-			_, err := service.Update(ctx, id, changes)
+			_, _, err := service.Update(ctx, id, changes)
 			return err
 		}
 	}
@@ -125,7 +125,7 @@ func TestUpdateReadsCommittedLockedRow(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		other := "Other"
-		_, err := service.Update(ctx, d.ID, device.Changes{Brand: &other})
+		_, _, err := service.Update(ctx, d.ID, device.Changes{Brand: &other})
 		result <- err
 	}()
 	waitForRowLock(ctx, t, pool, tx, result)
@@ -154,7 +154,7 @@ func TestSoftDeleteWaitsForLockedRow(t *testing.T) {
 		{"soft delete before update", "UPDATE devices SET deleted_at = statement_timestamp() WHERE id = $1",
 			func(ctx context.Context, id string) error {
 				other := "Other"
-				_, err := service.Update(ctx, id, device.Changes{Brand: &other})
+				_, _, err := service.Update(ctx, id, device.Changes{Brand: &other})
 				return err
 			}, device.ErrNotFound},
 	} {
@@ -266,7 +266,7 @@ func TestBrandAndDeviceTimestamps(t *testing.T) {
 		t.Fatalf("unexpected timestamps after brand rename: %v/%v", createdAt, updatedAt)
 	}
 
-	if _, err := repo.Update(ctx, created.ID, func(current device.Device) (device.Device, error) {
+	if _, _, err := repo.Update(ctx, created.ID, func(current device.Device) (device.Device, error) {
 		return current, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -274,7 +274,7 @@ func TestBrandAndDeviceTimestamps(t *testing.T) {
 	if _, updatedAt := readTimes(deviceTimes, created.ID); !updatedAt.Equal(deviceUpdated) {
 		t.Fatalf("brand rename or no-op device update changed device updated_at to %v", updatedAt)
 	}
-	if _, err := repo.Update(ctx, created.ID, func(current device.Device) (device.Device, error) {
+	if _, _, err := repo.Update(ctx, created.ID, func(current device.Device) (device.Device, error) {
 		current.Name = "New router"
 		return current, nil
 	}); err != nil {

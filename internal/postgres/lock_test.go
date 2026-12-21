@@ -34,7 +34,7 @@ func TestUpdateAfterBlockingTransactionRollsBack(t *testing.T) {
 	result := make(chan error, 1)
 	newBrand := "Other"
 	go func() {
-		_, err := service.Update(ctx, d.ID, device.Changes{Brand: &newBrand})
+		_, _, err := service.Update(ctx, d.ID, device.Changes{Brand: &newBrand})
 		result <- err
 	}()
 	waitForRowLock(ctx, t, pool, tx, result)
@@ -76,7 +76,7 @@ func TestCanceledUpdateWaitingForRowLock(t *testing.T) {
 	newBrand := "Other"
 	result := make(chan error, 1)
 	go func() {
-		_, err := service.Update(waiting, d.ID, device.Changes{Brand: &newBrand})
+		_, _, err := service.Update(waiting, d.ID, device.Changes{Brand: &newBrand})
 		result <- err
 	}()
 	waitForRowLock(ctx, t, pool, tx, result)
@@ -97,7 +97,7 @@ func TestCanceledUpdateWaitingForRowLock(t *testing.T) {
 	if err != nil || got.Name != "Switch" || got.Brand != brand {
 		t.Fatalf("after cancellation: device = %+v, error = %v", got, err)
 	}
-	got, err = service.Update(ctx, d.ID, device.Changes{Brand: &newBrand})
+	got, _, err = service.Update(ctx, d.ID, device.Changes{Brand: &newBrand})
 	if err != nil || got.Brand != newBrand || got.Name != "Switch" {
 		t.Fatalf("after next update: device = %+v, error = %v", got, err)
 	}

@@ -97,10 +97,10 @@ The stream receives `brands.changed` when Northstar is first created and
 - **Brands.** List, create, read, rename, and delete brands. Active brand names
   are unique and case-sensitive. Renaming changes the name displayed on linked
   devices. In-use references block a rename, and any active device reference
-  blocks deletion. A same-name rename returns HTTP 202 with an empty body.
-- **Automatic brand creation.** Device POST creates or reuses an active brand.
-  PUT and PATCH require an active brand when one is supplied. An unknown or
-  deleted brand name on an otherwise valid update returns HTTP 422.
+  blocks deletion. A same-name rename returns HTTP 204 with an empty body.
+- **Automatic brand creation.** Device POST, PUT, and PATCH reuse an active
+  brand or create a missing one in the same transaction when the device rules
+  allow the write.
 - **Lists.** Repeat `brand` or `state` to match any value within that filter.
   Different filters combine with AND. The `q` search matches all words,
   case-insensitively, across device and brand names. Pages are newest first
@@ -111,7 +111,7 @@ The stream receives `brands.changed` when Northstar is first created and
   be reused by creating a new brand record.
 - **Post-commit notifications.** Actual device state transitions produce
   `device.state.changed`. Brand creation, rename, and deletion produce
-  `brands.changed`, including automatic creation during device POST.
+  `brands.changed`, including automatic creation during device creation or update.
 
 ## Architecture
 

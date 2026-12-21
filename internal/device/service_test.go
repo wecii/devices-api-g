@@ -15,25 +15,25 @@ type controlledRepo struct {
 	commit  <-chan error
 }
 
-func (r *controlledRepo) Update(ctx context.Context, _ string, change func(Device) (Device, error)) (Device, error) {
+func (r *controlledRepo) Update(ctx context.Context, _ string, change func(Device) (Device, error)) (Device, bool, error) {
 	next, err := change(r.current)
 	if err != nil {
-		return Device{}, err
+		return Device{}, false, err
 	}
 	select {
 	case r.pending <- struct{}{}:
 	case <-ctx.Done():
-		return Device{}, ctx.Err()
+		return Device{}, false, ctx.Err()
 	}
 	select {
 	case err := <-r.commit:
 		if err != nil {
-			return Device{}, err
+			return Device{}, false, err
 		}
 		r.current = next
-		return next, nil
+		return next, false, nil
 	case <-ctx.Done():
-		return Device{}, ctx.Err()
+		return Device{}, false, ctx.Err()
 	}
 }
 
@@ -47,7 +47,7 @@ func TestPublishOnlyAfterCommitInDeviceOrder(t *testing.T) {
 	start := func(state State) <-chan error {
 		result := make(chan error, 1)
 		go func() {
-			_, err := service.Update(ctx, "id", Changes{State: &state})
+			_, _, err := service.Update(ctx, "id", Changes{State: &state})
 			result <- err
 		}()
 		return result
@@ -111,9 +111,10 @@ func (r *gateRepo) wait() {
 	<-r.release
 }
 
-func (r *gateRepo) Update(_ context.Context, id string, change func(Device) (Device, error)) (Device, error) {
+func (r *gateRepo) Update(_ context.Context, id string, change func(Device) (Device, error)) (Device, bool, error) {
 	r.wait()
-	return change(Device{ID: id, Name: "Router", Brand: "Acme", State: Available})
+	updated, err := change(Device{ID: id, Name: "Router", Brand: "Acme", State: Available})
+	return updated, false, err
 }
 
 func (r *gateRepo) Delete(_ context.Context, id string, check func(Device) error) error {
@@ -125,7 +126,7 @@ func TestStripeLockHonorsContext(t *testing.T) {
 	state := InUse
 	operations := map[string]func(*Service, context.Context) error{
 		"update": func(s *Service, ctx context.Context) error {
-			_, err := s.Update(ctx, "id", Changes{State: &state})
+			_, _, err := s.Update(ctx, "id", Changes{State: &state})
 			return err
 		},
 		"delete": func(s *Service, ctx context.Context) error { return s.Delete(ctx, "id") },
@@ -193,7 +194,7 @@ func TestStripeLockRejectsCanceledContextBeforeRepository(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	state := InUse
-	if _, err := service.Update(ctx, "id", Changes{State: &state}); !errors.Is(err, context.Canceled) {
+	if _, _, err := service.Update(ctx, "id", Changes{State: &state}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("update error = %v", err)
 	}
 	if err := service.Delete(ctx, "id"); !errors.Is(err, context.Canceled) {
@@ -245,7 +246,7 @@ func TestCanceledWaiterDoesNotBreakQueuedPublicationOrder(t *testing.T) {
 	start := func(ctx context.Context, state State) <-chan error {
 		result := make(chan error, 1)
 		go func() {
-			_, err := service.Update(ctx, "id", Changes{State: &state})
+			_, _, err := service.Update(ctx, "id", Changes{State: &state})
 			result <- err
 		}()
 		return result

@@ -16,7 +16,8 @@ type Repository interface {
 	Create(context.Context, Device) (Device, bool, error)
 	Get(context.Context, string) (Device, error)
 	List(context.Context, ListOptions) ([]Device, error)
-	Update(context.Context, string, func(Device) (Device, error)) (Device, error)
+	// Update reports whether a new brand was committed with the device update.
+	Update(context.Context, string, func(Device) (Device, error)) (Device, bool, error)
 	Delete(context.Context, string, func(Device) error) error
 }
 
@@ -87,14 +88,14 @@ func (s *Service) List(ctx context.Context, options ListOptions) ([]Device, erro
 	return s.repo.List(ctx, options)
 }
 
-func (s *Service) Update(ctx context.Context, id string, changes Changes) (Device, error) {
+func (s *Service) Update(ctx context.Context, id string, changes Changes) (Device, bool, error) {
 	unlock, err := s.lock(ctx, id)
 	if err != nil {
-		return Device{}, err
+		return Device{}, false, err
 	}
 	defer unlock()
 	var previous State
-	updated, err := s.repo.Update(ctx, id, func(current Device) (Device, error) {
+	updated, brandCreated, err := s.repo.Update(ctx, id, func(current Device) (Device, error) {
 		previous = current.State
 		return changes.apply(current)
 	})
@@ -102,7 +103,7 @@ func (s *Service) Update(ctx context.Context, id string, changes Changes) (Devic
 		// Keep the stripe through enqueue so consecutive commits publish in order.
 		s.publish(StateChange{id, previous, updated.State})
 	}
-	return updated, err
+	return updated, brandCreated, err
 }
 
 func (s *Service) Delete(ctx context.Context, id string) error {

@@ -48,8 +48,6 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		(&apiError{409, "device_in_use", "Name and brand cannot be changed while the device is in use."}).write(w)
 	case errors.Is(err, device.ErrInUseDelete):
 		(&apiError{409, "device_in_use", "A device in use cannot be deleted."}).write(w)
-	case errors.Is(err, device.ErrUnknownDeviceBrand):
-		(&apiError{422, "unknown_device_brand", "Choose an existing brand from GET /brands."}).write(w)
 	case errors.Is(err, device.ErrBrandNotFound):
 		(&apiError{404, "brand_not_found", "Brand not found."}).write(w)
 	case errors.Is(err, device.ErrBrandExists):
@@ -65,7 +63,11 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 			attributes = append(attributes, "sql_state", databaseError.SQLState())
 		}
 		a.logger.ErrorContext(r.Context(), "API operation failed", attributes...)
-		if errors.Is(err, device.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
+			(&apiError{503, "request_timeout", "Request timed out."}).write(w)
+			return
+		}
+		if errors.Is(err, device.ErrUnavailable) {
 			(&apiError{503, "database_unavailable", "Database is unavailable."}).write(w)
 			return
 		}

@@ -310,9 +310,7 @@ function showEditor(device = null, create = false) {
   byId("save").textContent = create ? "Create device" : "Save (PATCH)";
   for (const id of ["put", "delete"]) byId(id).hidden = !device;
   editor.reset();
-  // POST /devices creates a missing brand; PUT and PATCH require an existing one.
-  byId("new-brand-label").hidden = !create;
-  editor.elements.brand.required = !create;
+  byId("new-brand-label").hidden = device?.state === "in-use";
   selectEditorBrand(device?.brand ?? "");
   if (device) {
     editor.elements.name.value = device.name;
@@ -480,7 +478,7 @@ editor.addEventListener("submit", event => {
   const method = selected ? (event.submitter?.value || "PATCH") : "POST";
   const body = Object.fromEntries(fields.map(field => [field, editor.elements[field].value]));
   const newBrand = editor.elements.newBrand.value.trim();
-  if (!selected && newBrand) body.brand = newBrand;
+  if (newBrand) body.brand = newBrand;
   if (!selected && !body.brand) {
     feedback("Choose a brand or enter a new brand name.", "bad");
     return;
@@ -494,7 +492,7 @@ editor.addEventListener("submit", event => {
       return;
     }
   }
-  if ("brand" in body && !(newBrand && !selected) && editor.elements.brand.selectedOptions[0]?.hasAttribute("data-unavailable")) {
+  if ("brand" in body && !newBrand && editor.elements.brand.selectedOptions[0]?.hasAttribute("data-unavailable")) {
     feedback("Choose an available brand before saving.", "bad");
     return;
   }

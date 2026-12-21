@@ -64,12 +64,12 @@ paths:
       description: |
         Devices referencing the brand display the new name. Renaming a brand that an active
         in-use device references returns 409. A name equal to the current name (after trimming)
-        is a no-op. It returns 202 with an empty body, performs no write, keeps updated_at and
+        is a no-op. It returns 204 with an empty body, performs no write, keeps updated_at and
         publishes no event.
       requestBody: {$ref: '#/components/requestBodies/BrandName'}
       responses:
         '200': {$ref: '#/components/responses/Brand'}
-        '202':
+        '204':
           description: The requested name equals the current name. Nothing changed and the response body is empty.
         '404': {$ref: '#/components/responses/BrandNotFound'}
         '409': {$ref: '#/components/responses/BrandUpdateConflict'}
@@ -84,12 +84,12 @@ paths:
       description: |
         Devices referencing the brand display the new name. Renaming a brand that an active
         in-use device references returns 409. A name equal to the current name (after trimming)
-        is a no-op. It returns 202 with an empty body, performs no write, keeps updated_at and
+        is a no-op. It returns 204 with an empty body, performs no write, keeps updated_at and
         publishes no event.
       requestBody: {$ref: '#/components/requestBodies/BrandName'}
       responses:
         '200': {$ref: '#/components/responses/Brand'}
-        '202':
+        '204':
           description: The requested name equals the current name. Nothing changed and the response body is empty.
         '404': {$ref: '#/components/responses/BrandNotFound'}
         '409': {$ref: '#/components/responses/BrandUpdateConflict'}
@@ -202,13 +202,13 @@ paths:
     put:
       operationId: replaceDeviceFields
       summary: Replace all mutable fields of an existing device
+      description: A permitted brand change reuses an active brand or creates it in the same transaction.
       requestBody: {$ref: '#/components/requestBodies/Full'}
       responses:
         '200': {$ref: '#/components/responses/Device'}
         '400': {$ref: '#/components/responses/Invalid'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/InUseUpdate'}
-        '422': {$ref: '#/components/responses/UnknownDeviceBrand'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -216,6 +216,7 @@ paths:
     patch:
       operationId: updateDeviceFields
       summary: Change one or more mutable fields of an existing device
+      description: A permitted brand change reuses an active brand or creates it in the same transaction.
       requestBody:
         required: true
         description: Send a single object up to 16 KiB. Duplicate keys and explicit null values are rejected.
@@ -228,7 +229,6 @@ paths:
         '400': {$ref: '#/components/responses/Invalid'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/InUseUpdate'}
-        '422': {$ref: '#/components/responses/UnknownDeviceBrand'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -257,8 +257,8 @@ paths:
         Each device.state.changed frame contains a JSON object with deviceId (UUID),
         previousState and newState. Both states are available, in-use or inactive.
         A brands.changed frame with an empty JSON object follows successful brand creation
-        (including brand creation by POST /devices), rename or soft deletion. Same-name brand
-        updates and device creation that reuses a brand publish no brand event.
+        (including automatic brand creation during device POST, PUT or PATCH), rename or soft deletion. Same-name brand
+        updates and device writes that reuse a brand publish no brand event.
         Clients can refresh the brand catalog.
         Delivery is best-effort. After reconnecting, fetch the current devices and brands.
       responses:
@@ -320,15 +320,6 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Brand'}
-    UnknownDeviceBrand:
-      description: PUT or PATCH supplied a device brand name that is unknown or belongs to a soft-deleted brand. POST /devices creates a missing brand instead.
-      content:
-        application/json:
-          schema: {$ref: '#/components/schemas/Error'}
-          example:
-            error:
-              code: unknown_device_brand
-              message: Choose an existing brand from GET /brands.
     BrandNotFound:
       description: Brand not found
       content:
@@ -380,7 +371,7 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     Unavailable:
-      description: Database unavailable or operation timed out.
+      description: Database unavailable (database_unavailable) or request deadline exceeded (request_timeout).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -427,7 +418,7 @@ components:
         name: {$ref: '#/components/schemas/Label'}
         brand:
           $ref: '#/components/schemas/Label'
-          description: Brand name. POST /devices creates the brand when no active brand has this name. PUT and PATCH require an existing active brand from GET /brands.
+          description: Brand name. Device creation or a permitted brand change creates the brand in the same transaction when no active brand has this name.
         state: {$ref: '#/components/schemas/State'}
     FullDeviceInput:
       allOf:

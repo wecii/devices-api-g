@@ -64,7 +64,7 @@ func ensureActiveBrand(ctx context.Context, tx pgx.Tx, name string) (id int64, c
 			return 0, false, dbError(err)
 		}
 		id, err = lockActiveBrandID(ctx, tx, name)
-		if !errors.Is(err, device.ErrUnknownDeviceBrand) {
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return id, false, err
 		}
 	}
@@ -77,7 +77,7 @@ func lockActiveBrandID(ctx context.Context, tx pgx.Tx, name string) (int64, erro
 	const query = "SELECT id FROM brands WHERE name = $1 AND deleted_at IS NULL FOR SHARE"
 	err := tx.QueryRow(ctx, query, name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, device.ErrUnknownDeviceBrand
+		return 0, err
 	}
 	return id, dbError(err)
 }
@@ -118,8 +118,9 @@ func (r *Repository) List(ctx context.Context, options device.ListOptions) ([]de
 	return devices, dbError(err)
 }
 
-func (r *Repository) Update(ctx context.Context, id string, change func(device.Device) (device.Device, error)) (device.Device, error) {
+func (r *Repository) Update(ctx context.Context, id string, change func(device.Device) (device.Device, error)) (device.Device, bool, error) {
 	var updated device.Device
+	var brandCreated bool
 	err := r.mutate(ctx, id, func(tx pgx.Tx, current device.Device) error {
 		candidate, err := change(current)
 		if err != nil {
@@ -131,20 +132,21 @@ func (r *Repository) Update(ctx context.Context, id string, change func(device.D
 		}
 		var brandID *int64
 		if candidate.Brand != current.Brand {
-			id, err := lockActiveBrandID(ctx, tx, candidate.Brand)
+			id, created, err := ensureActiveBrand(ctx, tx, candidate.Brand)
 			if err != nil {
 				return err
 			}
 			brandID = &id
+			brandCreated = created
 		}
 		updated, err = scan(tx.QueryRow(ctx, "UPDATE devices SET name = $2, brand_id = COALESCE($3, brand_id), state = $4, updated_at = statement_timestamp() WHERE id = $1 RETURNING "+mutationColumns,
 			id, candidate.Name, brandID, candidate.State))
 		return err
 	})
 	if err != nil {
-		return device.Device{}, err
+		return device.Device{}, false, err
 	}
-	return updated, nil
+	return updated, brandCreated, nil
 }
 
 func (r *Repository) Delete(ctx context.Context, id string, check func(device.Device) error) error {

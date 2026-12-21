@@ -49,7 +49,7 @@ func TestBrandREST(t *testing.T) {
 	_, otherPath := check("POST", "/brands", `{"name":"Other"}`, 201)
 	check("PATCH", path, `{"name":"Other"}`, 409)
 	for _, method := range []string{"PUT", "PATCH"} {
-		if body, _ := check(method, path, `{"name":" Acme "}`, 202); body != "" {
+		if body, _ := check(method, path, `{"name":" Acme "}`, 204); body != "" {
 			t.Fatalf("%s same-name update body = %q, want empty", method, body)
 		}
 	}
@@ -74,20 +74,10 @@ func TestBrandREST(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &linked); err != nil || linked.Brand != "Updated" {
 		t.Fatalf("linked device: %s, error %v", body, err)
 	}
-	check("DELETE", otherPath, "", 204)
-	for _, mutation := range []struct{ method, path, body string }{
-		{"PUT", devicePath, `{"name":"Switch","brand":"Other","state":"available"}`},
-		{"PATCH", devicePath, `{"brand":"Unknown","state":"inactive"}`},
-	} {
-		body, _ := check(mutation.method, mutation.path, mutation.body, 422)
-		if !strings.Contains(body, `"code":"unknown_device_brand"`) {
-			t.Fatalf("unknown device brand: %s", body)
-		}
-	}
-	// Only POST /devices creates a missing brand; the deleted name gets a new active record.
-	_, recreatedDevice := check("POST", "/devices", `{"name":"Switch","brand":"Other","state":"available"}`, 201)
-	check("DELETE", recreatedDevice, "", 204)
 	check("DELETE", path, "", 409)
+	check("DELETE", otherPath, "", 204)
+	check("PUT", devicePath, `{"name":"Switch","brand":"Other","state":"available"}`, 200)
+	check("PATCH", devicePath, `{"brand":"Unknown","state":"inactive"}`, 200)
 	check("DELETE", devicePath, "", 204)
 	check("DELETE", path, "", 204)
 	check("GET", path, "", 404)
@@ -118,7 +108,7 @@ func TestBrandMutationsNotifySSESubscribers(t *testing.T) {
 		status             int
 	}{
 		{"POST", "/brands", `{"name":"Acme"}`, http.StatusConflict},
-		{"PATCH", path, `{"name":" Acme "}`, http.StatusAccepted},
+		{"PATCH", path, `{"name":" Acme "}`, http.StatusNoContent},
 		{"PATCH", path, `{"name":"Renamed"}`, http.StatusOK},
 		{"DELETE", path, "", http.StatusNoContent},
 	} {
@@ -140,10 +130,10 @@ func TestBrandMutationsNotifySSESubscribers(t *testing.T) {
 	if rec := request(handler, "PATCH", devicePath, `{"name":"Router v2"}`, "application/json"); rec.Code != http.StatusOK {
 		t.Fatalf("update device: %d %s", rec.Code, rec.Body)
 	}
-	if rec := request(handler, "PATCH", devicePath, `{"brand":"Missing"}`, "application/json"); rec.Code != 422 {
-		t.Fatalf("update with unknown brand: %d %s", rec.Code, rec.Body)
+	if rec := request(handler, "PATCH", devicePath, `{"brand":"Missing"}`, "application/json"); rec.Code != http.StatusOK {
+		t.Fatalf("update with new brand: %d %s", rec.Code, rec.Body)
 	}
-	for range 4 {
+	for range 5 {
 		for _, want := range []string{"event: brands.changed\n", "data: {}\n", "\n"} {
 			if line, err := reader.ReadString('\n'); err != nil || line != want {
 				t.Fatalf("brand event: got %q (%v), want %q", line, err, want)
@@ -210,8 +200,8 @@ func TestBrandSameNameUpdateIsNoOp(t *testing.T) {
 		path := "/brands/" + strconv.FormatInt(brand.ID, 10)
 		for _, method := range []string{"PUT", "PATCH"} {
 			rec := request(handler, method, path, `{"name":" `+brand.Name+` "}`, "application/json")
-			if rec.Code != http.StatusAccepted || rec.Body.Len() != 0 {
-				t.Fatalf("%s %s: %d %q, want 202 with empty body", method, path, rec.Code, rec.Body)
+			if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+				t.Fatalf("%s %s: %d %q, want 204 with empty body", method, path, rec.Code, rec.Body)
 			}
 		}
 		if got := snapshot(brand.ID); got != before[brand.ID] {
