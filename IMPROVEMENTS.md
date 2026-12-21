@@ -1,11 +1,5 @@
 # Devices API — Future Improvements & Production Evolution
 
-**Status** — Proposals for future work.  
-**Reference** — Devices API Engineering Specification & Implementation Plan v1.0.  
-**Purpose** — Describe when, why, and in what order to evolve the system for real workloads while keeping the current scope focused.
-
-Update this document and the [Turkish version](IMPROVEMENTS_TR.md) together whenever an improvement changes.
-
 ## 1. Baseline approach
 
 The baseline uses Go, `net/http`, PostgreSQL, pgx, transactional row locks, striped locking within a single instance, and a bounded in-process SSE hub. The service persists device data, enforces domain invariants, and publishes post-commit notifications. The current stream does not recover notifications missed during a disconnect or restart.
